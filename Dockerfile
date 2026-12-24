@@ -14,9 +14,12 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /usr/local/bin/uv
 
+# libatomic1: driver Node.js bawaan Playwright (Node >= 25) ter-link ke libatomic dan harus
+# ada sebelum `playwright install` dijalankan; daftar `--with-deps chromium` untuk Debian 12
+# tidak memuatnya (lihat utils/docker/Dockerfile.noble resmi Playwright v1.66.1).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        ca-certificates curl nginx supervisor websockify x11vnc xvfb \
+        ca-certificates curl libatomic1 nginx supervisor websockify x11vnc xvfb \
     && rm -rf /var/lib/apt/lists/*
 
 # noVNC dipin versi + checksum.
