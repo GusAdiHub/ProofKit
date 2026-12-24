@@ -1,0 +1,40 @@
+# Python / tooling
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+*.spec
+
+# Secrets / env
+.env
+.env.*
+!.env.example
+
+# Runtime data (should live in platformdirs, ignored defensively if created locally)
+browser-profile/
+evidence/
+logs/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3
+*.log
+*.png
+!tests/fixtures/**/*.png
+.proofkit-local/
+
+# OS
+.DS_Store
+
+# Frontend
+node_modules/
+frontend/dist/
+.pnpm-store/
+
+# Deployment secrets (Cloudflare Tunnel token/credentials)
+deploy/**/*.env
+deploy/**/credentials*.json

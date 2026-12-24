@@ -1,0 +1,89 @@
+# ProofKit — PoC Remote Browser (Gate 1)
+
+Web app pribadi (single-user) untuk administrasi bukti persyaratan Google Form. Versi ini **hanya proof of concept remote browser** untuk Gate 1 (T06/T07/T07a di `TASKS.md`): Chromium di server yang Anda kendalikan dari browser lewat noVNC, plus halaman uji untuk cek status Follow/Like secara read-only dan menyimpan screenshot setelah terverifikasi. Auto-fill/auto-upload Google Form belum ada (fitur utama MVP, menunggu hasil Gate 1).
+
+Acuan: `PRD.md`, `ARCHITECTURE.md`, `TASKS.md`, `AGENTS.md`.
+
+> Status: image dan compose **belum pernah dibangun/dijalankan di Linux**. Di MacBook hanya Ruff dan pytest yang dijalankan (Docker tidak terpasang). Hasil uji di VM menentukan status T06/T07.
+
+## Isi container
+Satu container `proofkit` (user non-root `proofkit`, dikelola supervisord):
+
+| Proses | Listen | Dipetakan ke host? |
+|---|---|---|
+| Xvfb `:99` | socket X lokal | tidak |
+| Chromium (Playwright, transport pipe) | tidak ada port debugging | tidak |
+| x11vnc | `127.0.0.1:5900` (dalam container) | **tidak** |
+| websockify | `127.0.0.1:6080` (dalam container) | **tidak** |
+| API FastAPI (uvicorn, 1 worker) | `127.0.0.1:8000` (dalam container) | tidak |
+| Nginx | `:8080` | **ya, hanya `127.0.0.1:8086` di host** |
+
+Batas resource di `compose.yaml`: RAM 2 GB (tanpa swap tambahan, termasuk `/dev/shm` 256 MB), CPU 1,5 vCPU, 512 PID. Data persisten di volume Docker `proofkit-data` → `/data`:
+- `/data/browser-profile/` — profil Chromium (cookie sesi Google/IG/TikTok; **sensitif**). Password manager Chromium dinonaktifkan.
+- `/data/evidence/` — screenshot.
+- `/data/proofkit.db` — SQLite (dipakai mulai Fase 2).
+
+## Prasyarat di VM
+- Docker Engine + plugin Compose v2 (`docker compose version`).
+- Git atau cara lain menyalin repo ke `/opt/apps/proofkit`.
+- Ruang disk ±3–4 GB untuk image (Chromium + dependensi) dan data.
+
+## Deploy manual
+```sh
+cd /opt/apps/proofkit            # isi repo ini
+cp .env.example .env              # sesuaikan bila perlu (port default 8086)
+docker compose build              # build pertama beberapa menit
+docker compose up -d
+docker compose ps                 # tunggu status "healthy"
+docker compose logs -f proofkit   # cek log Xvfb/x11vnc/websockify/api/nginx
+```
+
+## Mengakses halaman uji
+Port hanya terbuka di loopback VM. Pilih salah satu:
+
+1. **SSH tunnel (disarankan untuk uji awal)** dari laptop:
+   ```sh
+   ssh -L 8086:127.0.0.1:8086 <user>@<ip-vm>
+   ```
+   lalu buka http://localhost:8086.
+2. **Cloudflare Tunnel** ke `http://127.0.0.1:8086` (atau `http://localhost:8086` dari cloudflared di host). **Buat aplikasi Cloudflare Access (hanya email Anda) sebelum hostname diaktifkan** — siapa pun yang membuka halaman ini dapat mengendalikan akun yang login di remote browser. Validasi JWT Access di aplikasi baru dibuat di T12. Jika WebSocket VNC ditolak (403), pastikan cloudflared tidak mengubah header `Host` (`httpHostHeader` tidak diisi).
+
+## Checklist uji Gate 1 (catat hasilnya)
+**T06 — remote browser**
+1. Halaman terbuka; badge kanan atas menjadi "VNC: terhubung"; layar Chromium terlihat.
+2. Klik **Mulai** jika browser belum berjalan. Klik, ketik, dan scroll di layar Chromium berfungsi.
+3. Buka `https://www.instagram.com/` lewat kolom **Buka halaman**; ukur kesan latensi.
+4. Putuskan koneksi (refresh halaman) → klik **Sambung ulang**; Chromium tetap pada halaman yang sama.
+
+**T07 — kompatibilitas Linux & keamanan**
+1. Port host: `ss -tlnp | grep -E ':(5900|6080|8000|8080|9222)\b'` harus kosong; `ss -tlnp | grep 8086` hanya `127.0.0.1:8086`.
+2. Resource: `docker stats proofkit` saat idle dan saat Instagram terbuka (catat RAM/CPU); aplikasi lain di VM tetap normal.
+3. Persistensi: login Instagram di remote browser → `docker compose down && docker compose up -d` → buka Instagram lagi; harus masih login. Screenshot di daftar **Bukti** masih ada.
+4. Sandbox: `docker compose logs proofkit | grep -i sandbox`. Jika Chromium gagal start karena sandbox ("No usable sandbox"), catat pesan lengkapnya; untuk melanjutkan uji, set `PROOFKIT_CHROMIUM_SANDBOX=false` di `.env`, `docker compose up -d`, dan catat ini sebagai risiko yang perlu keputusan.
+5. Test suite di Linux:
+   ```sh
+   docker build --target test -t proofkit:test .
+   docker run --rm --shm-size=256m proofkit:test
+   # jika sandbox tidak didukung: tambahkan -e PROOFKIT_CHROMIUM_SANDBOX=false
+   ```
+
+**T07a — uji live di remote browser** (login selalu oleh Anda sendiri di situs resmi)
+1. Instagram: login, buka profil akun yang sudah Anda follow, isi **Cek status** (Follow + URL profil) → catat status dan buka screenshot di **Bukti**. Ulangi untuk akun yang belum di-follow, akun privat yang statusnya Requested, serta post yang sudah/belum di-like.
+2. TikTok: sama seperti Instagram.
+3. Google: buka `https://accounts.google.com/` dan coba login sekali. Catat apakah muncul "Tidak dapat memproses login Anda" (`signin/rejected`). Jangan mencoba trik apa pun. Jika diterima, buka form dummy milik Anda dan klik **Baca form di tab form** (jangan isi/submit form acara asli).
+
+Kirim hasil (status yang muncul vs tampilan nyata, angka `docker stats`, error) untuk dicatat di `TASKS.md`.
+
+## Operasional
+- Hentikan: `docker compose down` (data tetap di volume).
+- Update: tarik perubahan repo → `docker compose build && docker compose up -d`.
+- Hapus sesi login: tombol **Hapus sesi** di halaman, atau hapus seluruh data dengan `docker compose down && docker volume rm proofkit-data` (**menghapus profil, screenshot, dan database secara permanen**).
+- Backup volume = backup sesi login; simpan terenkripsi.
+
+## Pengembangan lokal (macOS)
+```sh
+uv sync
+uv run ruff check . && uv run ruff format --check . && uv run pytest -q
+PROOFKIT_DATA_DIR=/tmp/proofkit-dev uv run uvicorn proofkit.poc.app:app --port 8086
+```
+Di macOS tidak ada Xvfb/noVNC: Chromium tampil sebagai jendela biasa dan panel VNC menampilkan "noVNC tidak tersedia".

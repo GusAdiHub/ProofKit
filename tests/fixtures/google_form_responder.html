@@ -1,0 +1,51 @@
+<!doctype html>
+<!-- Fixture sintetis: meniru pola ARIA responder Google Forms. Bukan salinan form nyata. -->
+<html lang="id">
+<head><meta charset="utf-8"><title>Form Dummy Media Partner</title></head>
+<body>
+  <form>
+    <div data-form-header>
+      <div role="heading" aria-level="1">Form Dummy Media Partner</div>
+      <div data-form-description>Wajib follow dan like. Panduan: <a href="https://example.com/panduan">panduan</a></div>
+      <div>Login ke Google untuk mengupload file.</div>
+    </div>
+    <div role="list">
+      <div role="listitem">
+        <div role="heading" aria-level="3">Nama Lengkap <span aria-label="Pertanyaan wajib">*</span></div>
+        <input type="text" aria-label="Nama Lengkap">
+      </div>
+      <div role="listitem">
+        <div role="heading" aria-level="3">Asal Organisasi</div>
+        <div role="radiogroup">
+          <div role="radio" aria-label="Himpunan A"></div>
+          <div role="radio" aria-label="Himpunan B"></div>
+        </div>
+      </div>
+      <div role="listitem">
+        <div role="heading" aria-level="3">Platform yang sudah diikuti</div>
+        <div role="checkbox" aria-label="Instagram"></div>
+        <div role="checkbox" aria-label="TikTok"></div>
+      </div>
+      <div role="listitem">
+        <div role="heading" aria-level="3">Catatan</div>
+        <textarea></textarea>
+      </div>
+      <div role="listitem">
+        <div role="heading" aria-level="3">Divisi</div>
+        <div role="listbox"><div role="option">Humas</div></div>
+      </div>
+      <div role="listitem">
+        <div role="heading" aria-level="3">Bukti follow Instagram @contoh.akun *</div>
+        <div data-field-description>Follow <a href="https://www.instagram.com/contoh.akun/">@contoh.akun</a> lalu upload screenshot</div>
+        <div>Upload 1 file yang didukung: image. Maks 10 MB.</div>
+        <div role="button">Tambahkan file</div>
+      </div>
+      <div role="listitem">
+        <div role="heading" aria-level="3">Ketentuan</div>
+        <div>Bacalah dengan saksama.</div>
+      </div>
+    </div>
+    <div role="button">Berikutnya</div>
+  </form>
+</body>
+</html>

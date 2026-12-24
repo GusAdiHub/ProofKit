@@ -1,0 +1,29 @@
+
+contoh gform
+pengguna@example.com Switch account
+ 
+The name, email, and photo associated with your Google account will be recorded when you upload files and submit this form
+NAMA
+NIM
+JABATAN
+INTI
+KOOR
+WK
+ANGGOTA
+SIE
+ACARA
+KESEKRE
+PENGDAN
+HUMAS
+KONSUMROH
+PUBDOK
+PREMAN
+FOLLOW IG @instiki.developer.club
+Upload 1 supported file: image. Max 10 MB.
+LIKE 5 POSTINGAN TERATAS @instiki.developer.club
+Upload up to 5 supported files: image. Max 10 MB per file.
+Never submit passwords through Google Forms.
+This content is neither created nor endorsed by Google. - Contact form owner - Terms of Service - Privacy Policy
+Does this form look suspicious? Report
+
+Google Forms

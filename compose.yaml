@@ -1,0 +1,42 @@
+# ProofKit PoC remote browser (Gate 1). Deploy manual: lihat README.md.
+name: proofkit
+
+services:
+  proofkit:
+    build:
+      context: .
+      target: runtime
+    image: proofkit:poc
+    container_name: proofkit
+    restart: unless-stopped
+    init: true
+    # Hanya Nginx yang dipetakan, dan hanya ke loopback host.
+    # VNC (5900), websockify (6080), API (8000) tidak dipetakan; Chromium memakai pipe.
+    ports:
+      - "127.0.0.1:${PROOFKIT_HOST_PORT:-8086}:8080"
+    environment:
+      PROOFKIT_SCREEN: ${PROOFKIT_SCREEN:-1280x960x24}
+      PROOFKIT_CHROMIUM_SANDBOX: ${PROOFKIT_CHROMIUM_SANDBOX:-true}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - proofkit-data:/data
+    # Batas gabungan: RAM 2 GB (tanpa swap tambahan), CPU 1,5 vCPU.
+    mem_limit: 2g
+    memswap_limit: 2g
+    cpus: 1.5
+    pids_limit: 512
+    shm_size: 256m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  # Database SQLite (Fase 2), screenshot, dan profil browser (berisi sesi login: sensitif).
+  proofkit-data:
+    name: proofkit-data

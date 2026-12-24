@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ProofKit — Uji Remote Browser</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header class="toolbar">
+    <strong>ProofKit</strong>
+    <span class="muted">Uji remote browser · Gate 1</span>
+    <span class="spacer"></span>
+    <span id="vnc-status" class="pill">VNC: belum terhubung</span>
+    <button id="vnc-reconnect" type="button">Sambung ulang</button>
+  </header>
+  <main class="layout">
+    <aside class="panel">
+      <section>
+        <h2>Browser</h2>
+        <p id="browser-status" class="muted">Memuat…</p>
+        <div class="row">
+          <button id="start" type="button">Mulai</button>
+          <button id="stop" type="button">Hentikan</button>
+          <button id="clear" type="button" class="danger">Hapus sesi</button>
+        </div>
+      </section>
+      <section>
+        <h2>Buka halaman</h2>
+        <form id="open-form" class="stack">
+          <label for="open-url">URL (Instagram, TikTok, login Google, Google Form)</label>
+          <input id="open-url" type="url" required placeholder="https://www.instagram.com/akun/">
+          <button type="submit">Buka di remote browser</button>
+        </form>
+      </section>
+      <section>
+        <h2>Cek status (read-only)</h2>
+        <form id="observe-form" class="stack">
+          <label for="observe-action">Jenis</label>
+          <select id="observe-action">
+            <option value="follow">Follow (URL profil)</option>
+            <option value="like">Like (URL post/video)</option>
+          </select>
+          <label for="observe-url">URL target yang sedang terbuka</label>
+          <input id="observe-url" type="url" required>
+          <label class="check"><input id="observe-capture" type="checkbox" checked> Simpan screenshot jika terverifikasi</label>
+          <button type="submit">Cek status</button>
+        </form>
+        <p class="hint">Follow/Like dilakukan sendiri di layar sebelah. Aplikasi hanya membaca.</p>
+      </section>
+      <section>
+        <h2>Google Form</h2>
+        <button id="form-read" type="button">Baca form di tab form</button>
+      </section>
+      <section>
+        <h2>Hasil</h2>
+        <pre id="result" class="result">—</pre>
+      </section>
+      <section>
+        <h2>Bukti</h2>
+        <ul id="evidence" class="evidence"></ul>
+      </section>
+    </aside>
+    <section class="screen-wrap" aria-label="Remote browser">
+      <div id="screen" class="screen"></div>
+    </section>
+  </main>
+</body>
+</html>
