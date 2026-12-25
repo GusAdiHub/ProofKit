@@ -17,6 +17,7 @@ dist/
 # Runtime data (should live in platformdirs, ignored defensively if created locally)
 browser-profile/
 evidence/
+!/src/proofkit/evidence/
 logs/
 *.db
 *.db-wal
