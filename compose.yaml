@@ -29,6 +29,8 @@ services:
     shm_size: 256m
     security_opt:
       - no-new-privileges:true
+      # Playwright v1.66.1 profile with chroot allowed for Chromium's zygote sandbox.
+      - seccomp=./deploy/seccomp.json
     cap_drop:
       - ALL
     logging:

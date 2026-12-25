@@ -59,12 +59,13 @@ Port hanya terbuka di loopback VM. Pilih salah satu:
 1. Port host: `ss -tlnp | grep -E ':(5900|6080|8000|8080|9222)\b'` harus kosong; `ss -tlnp | grep 8086` hanya `127.0.0.1:8086`.
 2. Resource: `docker stats proofkit` saat idle dan saat Instagram terbuka (catat RAM/CPU); aplikasi lain di VM tetap normal.
 3. Persistensi: login Instagram di remote browser → `docker compose down && docker compose up -d` → buka Instagram lagi; harus masih login. Screenshot di daftar **Bukti** masih ada.
-4. Sandbox: `docker compose logs proofkit | grep -i sandbox`. Jika Chromium gagal start karena sandbox ("No usable sandbox"), catat pesan lengkapnya; untuk melanjutkan uji, set `PROOFKIT_CHROMIUM_SANDBOX=false` di `.env`, `docker compose up -d`, dan catat ini sebagai risiko yang perlu keputusan.
+4. Sandbox: gunakan `PROOFKIT_CHROMIUM_SANDBOX=true` dan periksa `curl -fsS http://127.0.0.1:8086/api/browser`. Targetnya `"running":true`. Compose memakai `deploy/seccomp.json`, profil Playwright v1.66.1 dengan izin syscall `chroot` untuk sandbox zygote. Jika Chromium gagal start, catat pesan dari `docker compose logs proofkit`.
 5. Test suite di Linux:
    ```sh
    docker build --target test -t proofkit:test .
-   docker run --rm --shm-size=256m proofkit:test
-   # jika sandbox tidak didukung: tambahkan -e PROOFKIT_CHROMIUM_SANDBOX=false
+   docker run --rm --shm-size=256m --cap-drop ALL \
+     --security-opt no-new-privileges:true \
+     --security-opt seccomp=./deploy/seccomp.json proofkit:test
    ```
 
 **T07a — uji live di remote browser** (login selalu oleh Anda sendiri di situs resmi)
