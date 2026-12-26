@@ -4,7 +4,10 @@ Web app pribadi (single-user) untuk administrasi bukti persyaratan Google Form. 
 
 Acuan: `PRD.md`, `ARCHITECTURE.md`, `TASKS.md`, `AGENTS.md`.
 
-> Status: image dan compose **belum pernah dibangun/dijalankan di Linux**. Di MacBook hanya Ruff dan pytest yang dijalankan (Docker tidak terpasang). Hasil uji di VM menentukan status T06/T07.
+> Status: PoC remote browser berjalan di VM lewat SSH. Login Google ditolak dan login Instagram tertahan di reCAPTCHA. Untuk Instagram, gunakan bukti manual dari tab lokal.
+
+## Bukti Instagram dari tab lokal
+Dengan tunnel SSH aktif, buka `http://127.0.0.1:8086/manual.html` di browser desktop yang sama dengan tab Instagram. Pilih **Pilih tab Instagram**, bagikan hanya tab target, lalu kembali ke ProofKit. Periksa akun, status dan informasi pribadi yang terlihat. Klik **Ambil bukti** untuk menghentikan berbagi dan meninjau satu gambar. **Buang screenshot** membatalkan pengambilan. **Simpan sebagai bukti manual** mengirim PNG ke volume ProofKit (maksimal 10 MB). Pilih **Unduh** untuk melampirkannya sendiri di Google Form lokal. Pengguna memeriksa sendiri sumber dan isi gambar.
 
 ## Isi container
 Satu container `proofkit` (user non-root `proofkit`, dikelola supervisord):

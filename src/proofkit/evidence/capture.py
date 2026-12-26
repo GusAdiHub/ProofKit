@@ -6,8 +6,10 @@ import hashlib
 import os
 import tempfile
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 
+from PIL import Image
 from playwright.async_api import Page
 
 from proofkit.models import Observation
@@ -36,6 +38,21 @@ def write_atomic(dest: Path, data: bytes) -> None:
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
+
+
+def save_manual_png(dest: Path, data: bytes) -> str:
+    """Validate a single tab frame and keep the original PNG bytes."""
+    try:
+        with Image.open(BytesIO(data), formats=["PNG"]) as image:
+            if image.width * image.height > 16_777_216 or image.is_animated:
+                raise ValueError("Dimensi atau jumlah frame tidak didukung")
+            image.verify()
+        with Image.open(BytesIO(data), formats=["PNG"]) as image:
+            image.load()
+    except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise ValueError("PNG tidak valid") from exc
+    write_atomic(dest, data)
+    return hashlib.sha256(data).hexdigest()
 
 
 async def capture_viewport(

@@ -45,3 +45,11 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
   .layout { grid-template-columns: 1fr; grid-template-rows: auto 70vh; }
   .panel { border-right: 0; border-bottom: 1px solid var(--border); }
 }
+.toolbar a, .manual a { color: var(--accent); }
+.manual { width: min(100%, 920px); margin: 0 auto; padding: 24px; font-size: 15px; }
+.manual h1 { font-size: 24px; margin: 0; }
+.manual h2 { margin-top: 32px; }
+.manual video, .manual img { width: 100%; max-height: 60vh; object-fit: contain; background: #111; margin-bottom: 12px; }
+.manual button { padding: 9px 14px; }
+.manual .primary { background: var(--accent); color: white; border-color: var(--accent); }
+.manual li { padding: 8px 0; border-bottom: 1px solid var(--border); }

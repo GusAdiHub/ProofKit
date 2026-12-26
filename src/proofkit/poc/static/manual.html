@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Bukti Instagram · ProofKit</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/manual.js"></script>
+</head>
+<body>
+  <header class="toolbar">
+    <strong>ProofKit</strong>
+    <a href="/">Remote browser</a>
+  </header>
+  <main class="manual">
+    <h1>Bukti Instagram</h1>
+    <p>Buka profil atau postingan Instagram di tab lain pada browser ini. Pilih tab itu saat diminta, lalu kembali ke ProofKit.</p>
+    <div class="row">
+      <button id="share" class="primary">Pilih tab Instagram</button>
+      <button id="capture" class="primary" hidden>Ambil bukti</button>
+      <button id="stop" hidden>Hentikan berbagi</button>
+    </div>
+    <p id="status" role="status">Pratinjau hanya di perangkat ini. Periksa akun dan status Follow atau Like sebelum menyimpan.</p>
+    <video id="live" muted playsinline hidden></video>
+    <img id="preview" alt="Pratinjau screenshot tab yang dipilih" hidden>
+    <div class="row">
+      <button id="save" class="primary" hidden>Simpan sebagai bukti manual</button>
+      <button id="discard" hidden>Buang screenshot</button>
+    </div>
+    <h2>Bukti manual</h2>
+    <p>Unduh PNG untuk dilampirkan sendiri ke Google Form. Status Follow dan Like perlu kamu periksa sendiri.</p>
+    <ul id="files" class="evidence"></ul>
+  </main>
+</body>
+</html>

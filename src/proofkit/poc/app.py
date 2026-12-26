@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
@@ -33,7 +34,7 @@ from proofkit.automation.google_forms import (
     validate_input_url,
 )
 from proofkit.automation.social import host_matches
-from proofkit.evidence.capture import capture_viewport
+from proofkit.evidence.capture import capture_viewport, save_manual_png
 from proofkit.models import Observation
 from proofkit.settings import AppPaths, env_flag, screen_size
 
@@ -263,6 +264,26 @@ def create_app(paths: AppPaths | None = None, *, headless: bool | None = None) -
                 return {"ready": False, "gate": gate}
             snapshot = await extract_visible_form(page)
         return {"ready": True, "snapshot": snapshot.model_dump(mode="json")}
+
+    @app.post("/api/evidence/manual", status_code=201)
+    async def manual_evidence(request: Request) -> dict[str, str]:
+        if request.headers.get("content-type") != "image/png":
+            raise HTTPException(415, "Bukti harus berupa PNG")
+        data = bytearray()
+        async for chunk in request.stream():
+            if len(data) + len(chunk) > 10 * 1024 * 1024:
+                raise HTTPException(413, "Screenshot melebihi 10 MB")
+            data.extend(chunk)
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        name = f"manual_{stamp}_{uuid4().hex}.png"
+        dest = paths.evidence / "poc" / "instagram" / name
+        try:
+            digest = await asyncio.to_thread(save_manual_png, dest, bytes(data))
+        except ValueError as exc:
+            raise HTTPException(422, "Screenshot PNG tidak valid") from exc
+        except OSError as exc:
+            raise HTTPException(500, "Bukti gagal disimpan") from exc
+        return {"name": name, "platform": "instagram", "mode": "manual", "sha256": digest}
 
     @app.get("/api/evidence")
     async def evidence_list() -> list[dict[str, str]]:

@@ -78,3 +78,26 @@ def test_evidence_listing_and_traversal(client: TestClient, tmp_path: Path) -> N
     assert client.get("/api/evidence/instagram/follow_akun_1.png").status_code == 200
     assert client.get("/api/evidence/instagram/..%2Fsecret.png").status_code == 404
     assert client.get("/api/evidence/other/follow_akun_1.png").status_code == 404
+
+
+def test_manual_evidence(client: TestClient) -> None:
+    from io import BytesIO
+
+    from PIL import Image
+
+    path = "/api/evidence/manual"
+    headers = {**ORIGIN, "content-type": "image/png"}
+    buffer = BytesIO()
+    Image.new("RGB", (640, 480), "green").save(buffer, format="PNG")
+    png = buffer.getvalue()
+    assert client.post(path, content=png).status_code == 403
+    assert client.post(path, headers=ORIGIN, content=png).status_code == 415
+    assert client.post(path, headers=headers, content=png[:40]).status_code == 422
+    assert client.get("/api/evidence").json() == []
+    result = client.post(path, headers=headers, content=png)
+    assert result.status_code == 201
+    assert result.json()["mode"] == "manual"
+    name = result.json()["name"]
+    assert name.startswith("manual_")
+    assert client.get(f"/api/evidence/instagram/{name}").content == png
+    assert client.get("/api/browser").json()["running"] is False

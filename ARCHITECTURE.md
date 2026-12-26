@@ -62,7 +62,7 @@ deploy/
 - Login (Google, IG, TikTok) oleh pengguna di situs resmi lewat remote browser; aplikasi tidak menangani password. Login/challenge/penolakan (`login_required`, `challenge`, `rejected`) menghentikan otomasi dan menunggu pengguna atau jalur manual. Tidak ada bypass atau retry paksa.
 - Observasi memakai halaman normal dan locator semantik dengan pengecekan terbatas. Unknown tidak pernah sukses. Tidak ada API tersembunyi, scraping latar, atau klik engagement.
 - URL: Google Form hanya HTTPS `forms.gle` atau responder `docs.google.com/forms/d/e/.../viewform` (tolak edit URL); social URL hanya host yang didukung, target dikonfirmasi. Isi halaman/form adalah data tak tepercaya. Tidak auto-navigate link eksternal.
-- Google Form dibuka di tab form remote browser hanya untuk URL yang dikonfirmasi. Status login Google: diuji di macOS = `rejected`; uji ulang di Linux (T07a). Jika `rejected`/challenge: hentikan otomasi form dan pakai fallback, tanpa bypass.
+- Google Form dibuka di tab form remote browser hanya untuk URL yang dikonfirmasi. Login Google berakhir di `rejected` pada macOS dan pada Chromium remote VM Linux (T07a, 2026-12-26). Jika `rejected`/challenge, hentikan otomasi form dan pakai fallback manual.
 
 ## 5. API dan keamanan
 - REST JSON di `/api/*`, SSE di `/api/events`. Endpoint utama: profil, form (buat dari URL; baca live atau impor teks/HTML), rencana/tugas, aksi tugas (buka target, cek status, capture, skip, retry), pengisian form (preview rencana isi, jalankan auto-fill/upload per kolom, status per kolom, batalkan), bukti (preview, unduh fallback per file/kolom), browser (status, clear session), settings.

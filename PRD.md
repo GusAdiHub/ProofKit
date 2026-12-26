@@ -10,7 +10,7 @@ Browser untuk Instagram/TikTok berjalan di server (Chromium headed di Xvfb) dan 
 ## 2. Status kompatibilitas Google Form (hasil Fase 1)
 - **Auto-fill identitas dan auto-upload screenshot ke Google Form adalah fitur utama MVP** (koreksi pengguna 2026-12-24). Unduh + upload manual hanya fallback bila otomasi gagal atau tidak kompatibel.
 - Kendala terbuka: Google menolak login di browser yang dikendalikan Playwright saat diuji di macOS (Chromium dan Brave, 2026-12-24: `accounts.google.com/v3/signin/rejected`, "Browser atau aplikasi ini mungkin tidak aman"). Form contoh mewajibkan login Google, dan kolom upload Google Forms selalu membutuhkan login.
-- Status: **BLOCKED, belum gagal final.** Perilaku Google pada remote browser di server Linux belum diuji (T07a), dan mekanisme upload Google Picker belum diuji (T05). Tidak ada bypass/stealth. Jika setelah uji tersebut login tetap ditolak tanpa bypass, fitur utama tidak dapat berjalan dan pengguna memutuskan langkah berikutnya; selama itu fallback tetap tersedia.
+- Status: **BLOCKED pada konfigurasi saat ini.** Pada 2026-12-26, login Google di Chromium remote pada VM Linux juga berakhir di `signin/rejected` (T07a). Google Picker belum diuji (T05). Uji auto-fill dan auto-upload pada form dummy yang mewajibkan login menunggu jalur login yang diterima Google atau keputusan pengguna. Untuk form yang perlu dikerjakan sekarang, pengguna dapat membuka dan menangani form secara manual di browser lokal. Fitur fallback ProofKit masih dijadwalkan di T11.
 
 ## 3. Alur utama
 1. Pengguna membuka ProofKit (melewati Cloudflare Access) dan mengatur identitas sekali (nama, NIM, organisasi, divisi, jabatan, sie, email, WhatsApp, username IG/TikTok; kolom opsional mengikuti form).
