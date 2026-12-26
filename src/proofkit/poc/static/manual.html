@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Bukti Instagram · ProofKit</title>
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/style.css?v=2">
+  <script type="module" src="/requirements.js"></script>
   <script type="module" src="/manual.js"></script>
 </head>
 <body>
@@ -13,6 +14,19 @@
     <a href="/">Remote browser</a>
   </header>
   <main class="manual">
+    <details class="requirements" open>
+      <summary>Persyaratan Google Form</summary>
+      <p id="copy-help">Salin teks pertanyaan dan batas upload dari Google Form di Brave. Teks diproses di tab ini saja.</p>
+      <form id="read-copy">
+        <label for="form-copy">Teks formulir</label>
+        <textarea id="form-copy" rows="5" maxlength="50000" required aria-describedby="copy-help" placeholder="FOLLOW IG @contoh.akun&#10;Upload 1 file gambar. Maks 10 MB."></textarea>
+        <div class="row">
+          <button type="submit">Baca persyaratan</button>
+          <button type="reset">Bersihkan</button>
+        </div>
+      </form>
+      <div id="requirements-result" aria-live="polite"></div>
+    </details>
     <h1>Bukti Instagram</h1>
     <p>Buka profil atau postingan Instagram di tab lain pada browser ini. Pilih tab itu saat diminta, lalu kembali ke ProofKit.</p>
     <div class="row">

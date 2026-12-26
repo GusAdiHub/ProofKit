@@ -341,3 +341,36 @@ def test_capture_only_after_positive(tmp_path: Path) -> None:
                 assert not dest.exists()
 
     run_with_browser(tmp_path, scenario)
+
+
+def test_manual_form_copy_stays_in_tab(tmp_path: Path) -> None:
+    static = Path(__file__).parents[2] / "src/proofkit/poc/static"
+
+    async def scenario(browser: BrowserManager) -> None:
+        page = await browser.page(TabRole.FORM)
+        await page.set_content((static / "manual.html").read_text())
+        await page.add_script_tag(path=static / "requirements.js", type="module")
+        requests = []
+        page.on("request", lambda request: requests.append(request.url))
+        source = page.locator("#form-copy")
+        result = page.locator("#requirements-result")
+        read = page.get_by_role("button", name="Baca persyaratan")
+        await source.fill((FIXTURES / "forms/contoh_gform_copy.txt").read_text())
+        await read.click()
+        assert "NAMA · NIM · JABATAN · SIE" in await result.inner_text()
+        assert await result.locator("strong").all_text_contents() == [
+            "Follow · Instagram · @instiki.developer.club",
+            "Like · Periksa platform · @instiki.developer.club · 5 postingan teratas",
+        ]
+        assert "Max 10 MB per file" in await result.inner_text()
+        await source.fill("Sukai 3 postingan terbaru TikTok @contoh\n<img src=x>\nLike 3/5 @a")
+        assert await result.inner_text() == ""
+        await read.click()
+        assert "3 postingan terbaru" in await result.inner_text()
+        assert "Periksa target" in await result.inner_text()
+        assert await result.locator("img").count() == 0
+        await page.get_by_role("button", name="Bersihkan").click()
+        assert await result.inner_text() == ""
+        assert not requests
+
+    run_with_browser(tmp_path, scenario)
