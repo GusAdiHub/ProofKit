@@ -101,3 +101,28 @@ def test_manual_evidence(client: TestClient) -> None:
     assert name.startswith("manual_")
     assert client.get(f"/api/evidence/instagram/{name}").content == png
     assert client.get("/api/browser").json()["running"] is False
+
+
+def test_extension_png_scoped_to_platform_and_group(client: TestClient) -> None:
+    from io import BytesIO
+
+    from PIL import Image
+
+    endpoint = "/api/evidence/extension/tiktok"
+    group = "a" * 32 + "_like_2_1"
+    headers = {**ORIGIN, "content-type": "image/png"}
+    buffer = BytesIO()
+    Image.new("RGB", (320, 240), "blue").save(buffer, format="PNG")
+    png = buffer.getvalue()
+    url = f"{endpoint}?group={group}"
+    assert client.post(url, content=png).status_code == 403
+    invalid = client.post(f"{endpoint}?group=../bad", headers=headers, content=png)
+    assert invalid.status_code == 400
+    assert client.post(url, headers=headers, content=b"invalid").status_code == 422
+    result = client.post(url, headers=headers, content=png)
+    assert result.status_code == 201
+    name = result.json()["name"]
+    assert name.startswith(f"extension_{group}_")
+    assert result.json()["mode"] == "extension"
+    assert client.get(f"/api/evidence/tiktok/{name}").content == png
+    assert client.get(f"/api/evidence/instagram/{name}").status_code == 404

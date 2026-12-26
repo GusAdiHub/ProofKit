@@ -66,7 +66,8 @@ CMD ["supervisord", "-c", "/etc/proofkit/supervisord.conf"]
 FROM base AS test
 RUN uv sync --frozen
 COPY tests ./tests
+COPY extension ./extension
 RUN chown -R proofkit:proofkit /app
 USER proofkit
-ENV PROOFKIT_DATA_DIR=/tmp/proofkit-test
+ENV PROOFKIT_DATA_DIR=/tmp/proofkit-test PROOFKIT_AUTOSTART_BROWSER=false
 CMD ["/app/.venv/bin/pytest", "-q"]

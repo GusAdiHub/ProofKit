@@ -6,6 +6,14 @@ Acuan: `PRD.md`, `ARCHITECTURE.md`, `TASKS.md`, `AGENTS.md`.
 
 > Status: PoC remote browser berjalan di VM lewat SSH. Login Google ditolak dan login Instagram tertahan di reCAPTCHA. Untuk Instagram, gunakan bukti manual dari tab lokal.
 
+## Uji ekstensi Brave dengan form dummy
+
+1. Perbarui backend dan Nginx di VM dengan `docker compose up -d --build`. Pertahankan tunnel SSH ke `127.0.0.1:8086`. Di Mac buka `brave://extensions`, aktifkan Developer mode, pilih **Load unpacked** dan pilih folder `extension/` dari repo. Sematkan ikon ProofKit.
+2. Di halaman responden form dummy milik sendiri, klik ikon ProofKit. Ekstensi membaca pertanyaan yang terlihat di bagian itu. Periksa URL form, isi nilai percobaan, koreksi URL target dan jumlah bukti (1–5 per kolom). Pakai satu panel sampai selesai. Menutup atau memuat ulang panel menghapus rencana dan pratinjau lokal.
+3. Pilih **Setujui target dan mulai**. ProofKit membuka halaman penyimpanan VM dan satu tab sosial. Saat ikon menampilkan **Izin**, klik ikon di tab target untuk memberi izin sementara. Biarkan tab target aktif. Follow dan Like dilakukan sendiri. Jika status positif stabil dan terlihat, ekstensi mengambil PNG area tab dan menyimpannya ke ProofKit lewat SSH. Untuk Like teratas periksa daftar grid, termasuk pinned, dan lengkapi URL yang kurang sebelum menyetujui.
+4. Saat muncul challenge atau login ditolak, hentikan pengujian platform itu. Jika status ambigu, gunakan jalur manual di bawah. Periksa pratinjau dan status penyimpanan per file di panel. Unduh PNG dari panel jika penyimpanan gagal. File tersimpan juga tersedia di daftar Bukti halaman utama VM.
+5. Hanya pada form dummy, periksa pemetaan dan centang persetujuan sebelum menjalankan pengisian sekali. Uji ini mendukung teks, radio sederhana dan input file langsung dengan batas jelas. Jika form memakai Google Picker, unggah sendiri file yang diunduh per kolom. Periksa setiap lampiran di form. Pengguna menentukan apakah akan mengirim.
+
 ## Bukti Instagram dari tab lokal
 Dengan tunnel SSH aktif, buka `http://127.0.0.1:8086/manual.html` di browser desktop yang sama dengan tab Instagram. Pilih **Pilih tab Instagram**, bagikan hanya tab target, lalu kembali ke ProofKit. Periksa akun, status dan informasi pribadi yang terlihat. Klik **Ambil bukti** untuk menghentikan berbagi dan meninjau satu gambar. **Buang screenshot** membatalkan pengambilan. **Simpan sebagai bukti manual** mengirim PNG ke volume ProofKit (maksimal 10 MB). Pilih **Unduh** untuk melampirkannya sendiri di Google Form lokal. Pengguna memeriksa sendiri sumber dan isi gambar.
 

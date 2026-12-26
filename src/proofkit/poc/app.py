@@ -265,8 +265,7 @@ def create_app(paths: AppPaths | None = None, *, headless: bool | None = None) -
             snapshot = await extract_visible_form(page)
         return {"ready": True, "snapshot": snapshot.model_dump(mode="json")}
 
-    @app.post("/api/evidence/manual", status_code=201)
-    async def manual_evidence(request: Request) -> dict[str, str]:
+    async def receive_png(request: Request, platform: str, name: str, mode: str) -> dict[str, str]:
         if request.headers.get("content-type") != "image/png":
             raise HTTPException(415, "Bukti harus berupa PNG")
         data = bytearray()
@@ -274,16 +273,29 @@ def create_app(paths: AppPaths | None = None, *, headless: bool | None = None) -
             if len(data) + len(chunk) > 10 * 1024 * 1024:
                 raise HTTPException(413, "Screenshot melebihi 10 MB")
             data.extend(chunk)
-        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-        name = f"manual_{stamp}_{uuid4().hex}.png"
-        dest = paths.evidence / "poc" / "instagram" / name
+        dest = paths.evidence / "poc" / platform / name
         try:
             digest = await asyncio.to_thread(save_manual_png, dest, bytes(data))
         except ValueError as exc:
             raise HTTPException(422, "Screenshot PNG tidak valid") from exc
         except OSError as exc:
             raise HTTPException(500, "Bukti gagal disimpan") from exc
-        return {"name": name, "platform": "instagram", "mode": "manual", "sha256": digest}
+        return {"name": name, "platform": platform, "mode": mode, "sha256": digest}
+
+    @app.post("/api/evidence/manual", status_code=201)
+    async def manual_evidence(request: Request) -> dict[str, str]:
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+        name = f"manual_{stamp}_{uuid4().hex}.png"
+        return await receive_png(request, "instagram", name, "manual")
+
+    @app.post("/api/evidence/extension/{platform}", status_code=201)
+    async def extension_evidence(
+        request: Request, platform: Literal["instagram", "tiktok"], group: str
+    ) -> dict[str, str]:
+        if not re.fullmatch(r"[a-f0-9]{32}_(follow|like)_\d{1,4}_\d{1,2}", group):
+            raise HTTPException(400, "Grup bukti tidak valid")
+        name = f"extension_{group}_{uuid4().hex}.png"
+        return await receive_png(request, platform, name, "extension")
 
     @app.get("/api/evidence")
     async def evidence_list() -> list[dict[str, str]]:

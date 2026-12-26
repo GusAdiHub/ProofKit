@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="id">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ProofKit · Review form</title>
+<link rel="stylesheet" href="panel.css">
+<main>
+  <header><strong>ProofKit</strong><button id="return">Kembali ke form</button></header>
+  <h1 id="title">Buka Google Form</h1>
+  <p id="url"></p>
+  <p id="status" role="status">Klik ikon ProofKit di halaman responden Google Form.</p>
+  <section id="fields"></section>
+  <div id="review" hidden>
+    <p>Periksa URL dan jumlah target tiap kolom. Untuk Like teratas, masukkan profil untuk membaca urutan grid atau satu URL postingan per baris. Follow dan Like kamu lakukan sendiri.</p>
+    <button id="start" class="primary">Setujui target dan mulai</button>
+    <button id="stop" hidden>Hentikan</button>
+    <p id="progress"></p>
+    <div id="approval" hidden>
+      <p>Periksa urutan grid termasuk postingan pinned. Koreksi URL bila perlu.</p>
+      <button id="confirm">Setujui daftar postingan</button>
+    </div>
+    <hr>
+    <label><input type="checkbox" id="dummy"> Ini form dummy saya. Saya menyetujui URL, nilai identitas dan file yang ditampilkan untuk tiap kolom.</label>
+    <button id="fill" disabled>Isi dan lampirkan untuk ditinjau</button>
+    <p>Google Picker yang tidak kompatibel perlu upload manual. Periksa lampiran dan kirim sendiri di Google Form.</p>
+  </div>
+</main>
+<script type="module" src="panel.js"></script>
+</html>
