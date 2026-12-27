@@ -5,9 +5,12 @@ header { display: flex; align-items: center; justify-content: space-between; }
 h1 { margin: 32px 0 0; font-size: 26px; }
 p { overflow-wrap: anywhere; }
 #url, small { font-size: 13px; color: light-dark(#53545b,#bebec4); }
-#status { border-left: 3px solid #3585e0; padding: 6px 12px; }
+#status, #progress { border-left: 3px solid #3585e0; padding: 6px 12px; }
+#progress[data-error] { border-color: light-dark(#b42318,#ff8a80); }
+#upload-log-lines { max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 article { padding: 14px 0; border-top: 1px solid #8885; }
 label, small, a { display: block; margin: 6px 0; overflow-wrap: anywhere; }
+label[hidden] { display: none; }
 textarea, input[type=text], select, button { font: inherit; border: 1px solid #8887; border-radius: 8px; padding: 8px 12px; }
 textarea, input[type=text], select { width: 100%; box-sizing: border-box; display: block; margin: 6px 0; }
 button { cursor: pointer; margin: 6px 0; }

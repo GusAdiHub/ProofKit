@@ -11,10 +11,11 @@
   <p id="status" role="status">Klik ikon ProofKit di halaman responden Google Form.</p>
   <section id="fields"></section>
   <div id="review" hidden>
-    <p>Periksa URL dan jumlah target tiap kolom. Untuk Like teratas, masukkan profil untuk membaca urutan grid atau satu URL postingan per baris. Follow dan Like kamu lakukan sendiri.</p>
+    <p>Periksa URL dan jumlah target tiap kolom. Untuk Like, masukkan satu URL postingan per baris, atau gunakan pilihan grid dengan satu URL profil. Follow dan Like kamu lakukan sendiri.</p>
+    <p><strong>Saat tab Instagram atau TikTok terbuka</strong>, klik ikon P ProofKit di toolbar Brave dalam 60 detik jika muncul tanda Izin. Jika ikonnya tersembunyi, buka menu ekstensi lalu pilih ProofKit.</p>
     <button id="start" class="primary">Setujui target dan mulai</button>
     <button id="stop" hidden>Hentikan</button>
-    <p id="progress"></p>
+    <p id="progress" role="status" hidden></p>
     <div id="approval" hidden>
       <p>Periksa urutan grid termasuk postingan pinned. Koreksi URL bila perlu.</p>
       <button id="confirm">Setujui daftar postingan</button>
@@ -22,6 +23,12 @@
     <hr>
     <label><input type="checkbox" id="dummy"> Ini form dummy saya. Saya menyetujui URL, nilai identitas dan file yang ditampilkan untuk tiap kolom.</label>
     <button id="fill" disabled>Isi dan lampirkan untuk ditinjau</button>
+    <p id="upload-status" role="status" hidden></p>
+    <details id="upload-log" hidden>
+      <summary>Log upload</summary>
+      <button id="copy-upload-log">Salin log</button>
+      <pre id="upload-log-lines" tabindex="0"></pre>
+    </details>
     <p>Google Picker yang tidak kompatibel perlu upload manual. Periksa lampiran dan kirim sendiri di Google Form.</p>
   </div>
 </main>

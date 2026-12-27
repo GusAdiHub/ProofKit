@@ -44,25 +44,66 @@ export function suggest(field, profiles) {
 }
 
 // This function is serialized by chrome.scripting. Never interact with social controls.
-export function inspectSocial(task, grid) {
+export function inspectSocial(task, grid, count = 5) {
   const clean = (value) => value.replace(/\/$/, "");
-  if (clean(location.origin + location.pathname) !== clean(task.url) || document.hidden) return "changed";
+  if (document.hidden) return "hidden";
+  const ig = task.platform === "instagram";
+  const igPost = ig && task.type === "like" && !grid;
+  const matchesTarget = (url) => {
+    if (!igPost) return clean(url.origin + url.pathname) === clean(task.url);
+    // Instagram can drop the profile prefix after loading a permalink.
+    const parse = (u) => u.origin === "https://www.instagram.com" &&
+      u.pathname.match(/^\/(?:([\w.]{1,30})\/)?(?:p|reels?)\/([\w-]+)\/?$/);
+    const expected = parse(new URL(task.url));
+    const actual = parse(url);
+    return expected && actual && expected[2] === actual[2] &&
+      (!expected[1] || !actual[1] || expected[1].toLowerCase() === actual[1].toLowerCase());
+  };
+  if (!matchesTarget(location)) return "changed";
   const visible = (node) => {
     const rect = node.getBoundingClientRect();
     if (!rect.width || !rect.height || !node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
     const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
     return hit && node.contains(hit);
   };
-  if (document.querySelector('iframe[src*="captcha"], iframe[src*="arkoselabs"], input[type=password], #captcha_container, .captcha_verify_container, [data-e2e=captcha]') ||
-      [...document.querySelectorAll('[role=dialog],[aria-modal=true]')].some((node) => node.getClientRects().length)) return "blocked";
-  const ig = task.platform === "instagram";
+  if (document.querySelector('iframe[src*="captcha"], iframe[src*="arkoselabs"], input[type=password], #captcha_container, .captcha_verify_container, [data-e2e=captcha]')) return "challenge";
+  const dialogs = [...document.querySelectorAll('[role=dialog],[aria-modal=true],dialog[open]')]
+    .filter((node) => node.getClientRects().length && node.checkVisibility({ visibilityProperty: true, opacityProperty: true }));
+  if (dialogs.length) return "blocked";
   if (grid || task.type === "follow") {
     const handle = location.pathname.split("/")[1].replace(/^@/, "").toLowerCase();
     const headings = document.querySelectorAll("header h2, header h1, main h1, [data-e2e=user-title]");
-    if (![...headings].some((node) => visible(node) && node.innerText.trim().replace(/^@/, "").toLowerCase() === handle)) return "unknown";
+    if (![...headings].some((node) =>
+        (grid && ig ? node.checkVisibility({ opacityProperty: true, visibilityProperty: true }) : visible(node)) &&
+        node.innerText.trim().replace(/^@/, "").toLowerCase() === handle)) return "unknown";
   }
   if (grid) {
-    const selector = ig ? 'main a[href*="/p/"],main a[href*="/reel/"]' :
+    if (ig) {
+      // Only read laid-out tiles already on the profile. The second row can be
+      // below the fold even when the profile header is in view.
+      const tiles = [];
+      for (const a of document.querySelectorAll('main a[href], [role=main] a[href]')) {
+        if (a.origin !== location.origin || a.closest('header,nav,aside,footer,[hidden],[aria-hidden=true]')) continue;
+        const match = a.pathname.match(/^\/(?:([\w.]+)\/)?(?:p|reels?)\/([\w-]+)\/?$/);
+        if (!match || (match[1] && match[1].toLowerCase() !== location.pathname.split("/")[1].toLowerCase())) continue;
+        const style = getComputedStyle(a);
+        // A display:contents link has no box, but can wrap a rendered post tile.
+        if (style.visibility !== "visible" || style.opacity === "0") continue;
+        const tile = style.display === "contents" ? a.querySelector("img, video, svg") : a;
+        if (!tile?.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+        const rect = tile.getBoundingClientRect();
+        if (!rect.width || !rect.height) continue;
+        tiles.push({ code: match[2], url: a.origin + a.pathname, top: rect.top, left: rect.left });
+      }
+      tiles.sort((a, b) => a.top - b.top || a.left - b.left);
+      const posts = new Map();
+      for (const tile of tiles) {
+        if (!posts.has(tile.code)) posts.set(tile.code, tile.url);
+        if (posts.size === count) break;
+      }
+      return [...posts.values()];
+    }
+    const selector =
       '[data-e2e=user-post-item] a[href],main a[href*="/video/"]';
     return [...document.querySelectorAll(selector)].filter(visible).slice(0, 15).map((a) => a.href);
   }
