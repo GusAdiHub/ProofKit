@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ProofKit · Izin tab</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { box-sizing: border-box; width: 260px; margin: 0; padding: 16px; font: 14px/1.45 system-ui, sans-serif; }
+    h1 { margin: 0; font-size: 16px; }
+    p { margin: 8px 0 12px; }
+    button { border: 0; border-radius: 6px; padding: 7px 12px; background: #1458bd; color: white; font: inherit; }
+    button:disabled { opacity: .65; }
+    #status:empty { display: none; }
+  </style>
+</head>
+<body>
+  <h1>Izin tab ProofKit</h1>
+  <p>ProofKit memakai izin sementara untuk memeriksa target dan mengambil bukti di situs ini.</p>
+  <button id="continue" type="button">Lanjutkan</button>
+  <p id="status" role="status"></p>
+  <script src="permission.js"></script>
+</body>
+</html>

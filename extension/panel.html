@@ -1,36 +1,62 @@
 <!doctype html>
 <html lang="id">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ProofKit · Review form</title>
-<link rel="stylesheet" href="panel.css">
-<main>
-  <header><strong>ProofKit</strong><button id="return">Kembali ke form</button></header>
-  <h1 id="title">Buka Google Form</h1>
-  <p id="url"></p>
-  <p id="status" role="status">Klik ikon ProofKit di halaman responden Google Form.</p>
-  <section id="fields"></section>
-  <div id="review" hidden>
-    <p>Periksa URL dan jumlah target tiap kolom. Untuk Like, masukkan satu URL postingan per baris, atau gunakan pilihan grid dengan satu URL profil. Follow dan Like kamu lakukan sendiri.</p>
-    <p><strong>Saat tab Instagram atau TikTok terbuka</strong>, klik ikon P ProofKit di toolbar Brave dalam 60 detik jika muncul tanda Izin. Jika ikonnya tersembunyi, buka menu ekstensi lalu pilih ProofKit.</p>
-    <button id="start" class="primary">Setujui target dan mulai</button>
-    <button id="stop" hidden>Hentikan</button>
-    <p id="progress" role="status" hidden></p>
-    <div id="approval" hidden>
-      <p>Periksa urutan grid termasuk postingan pinned. Koreksi URL bila perlu.</p>
-      <button id="confirm">Setujui daftar postingan</button>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ProofKit · Tinjau form</title>
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <main>
+    <header class="toolbar">
+      <strong>ProofKit</strong>
+      <button id="return" type="button">Kembali ke form</button>
+    </header>
+
+    <div class="form-overview">
+      <h1 id="title">Buka Google Form</h1>
+      <p id="url"></p>
+      <p id="status" class="notice" role="status">Klik ikon ProofKit di halaman responden Google Form.</p>
     </div>
-    <hr>
-    <label><input type="checkbox" id="dummy"> Ini form dummy saya. Saya menyetujui URL, nilai identitas dan file yang ditampilkan untuk tiap kolom.</label>
-    <button id="fill" disabled>Isi dan lampirkan untuk ditinjau</button>
-    <p id="upload-status" role="status" hidden></p>
-    <details id="upload-log" hidden>
-      <summary>Log upload</summary>
-      <button id="copy-upload-log">Salin log</button>
-      <pre id="upload-log-lines" tabindex="0"></pre>
-    </details>
-    <p>Google Picker yang tidak kompatibel perlu upload manual. Periksa lampiran dan kirim sendiri di Google Form.</p>
-  </div>
-</main>
-<script type="module" src="panel.js"></script>
+
+    <div class="workspace">
+      <div class="form-fields">
+        <h2 id="fields-heading">Kolom form</h2>
+        <section id="fields" aria-labelledby="fields-heading"></section>
+      </div>
+
+      <div id="review" hidden>
+        <section aria-labelledby="targets-heading">
+          <h2 id="targets-heading">Siapkan target</h2>
+          <p>Periksa URL dan jumlah bukti per kolom. Untuk Like, satu URL profil memakai urutan grid, termasuk postingan yang disematkan. Untuk postingan tertentu, terbaru, atau urutan tanggal, masukkan URL postingan yang tepat, satu per baris.</p>
+          <p>ProofKit mengerjakan antrean per situs sesuai urutan di bawah. Urutan target tetap sama di tiap situs dan izin dipakai ulang selama masih berlaku.</p>
+          <ol id="queue-order" aria-label="Urutan situs"></ol>
+          <p>Follow dan Like kamu lakukan sendiri. Saat badge <strong>Izin</strong> muncul, klik ProofKit di toolbar tab target lalu pilih <strong>Lanjutkan</strong>. Jika ikon tersembunyi, buka menu ekstensi.</p>
+          <div class="actions">
+            <button id="start" class="primary" type="button">Setujui target dan mulai</button>
+            <button id="stop" type="button" hidden>Hentikan</button>
+          </div>
+          <p id="progress" class="notice" role="status" hidden></p>
+        </section>
+
+        <section class="upload-review" aria-labelledby="upload-heading">
+          <h2 id="upload-heading">Tinjau dan lampirkan</h2>
+          <label class="consent">
+            <input type="checkbox" id="dummy">
+            <span>Ini form dummy saya. Saya menyetujui URL, nilai identitas, dan file yang ditampilkan untuk tiap kolom.</span>
+          </label>
+          <button id="fill" class="primary" type="button" disabled>Isi dan lampirkan untuk ditinjau</button>
+          <p id="upload-status" class="notice" role="status" hidden></p>
+          <details id="upload-log" hidden>
+            <summary>Log upload</summary>
+            <button id="copy-upload-log" type="button">Salin log</button>
+            <pre id="upload-log-lines" tabindex="0" aria-label="Isi log upload"></pre>
+          </details>
+          <p class="muted">Jika Google Picker tidak kompatibel, unggah manual. Periksa lampiran dan kirim sendiri di Google Form.</p>
+        </section>
+      </div>
+    </div>
+  </main>
+  <script type="module" src="panel.js"></script>
+</body>
 </html>

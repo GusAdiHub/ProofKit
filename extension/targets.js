@@ -28,7 +28,10 @@ export function suggest(field, profiles) {
   const action = field.label.match(/\b(follow|ikuti|like|sukai)\b/i)?.[1];
   const type = !action ? "" : /follow|ikuti/i.test(action) ? "follow" : "like";
   const count = field.label.match(/\b(\d+)\s*(postingan|posts?|reels?|videos?)\b/i);
-  const top = /\b(top|teratas)\b/i.test(field.label) && !/terbaru|latest/i.test(field.label);
+  const instructions = (field.label + "\n" + field.text).replace(/https?:\/\/[^\s<>]+|@[\w.]+/gi, "");
+  const chronological =
+    /\b(terbaru|terlama|latest|newest|oldest|most\s+recent|paling\s+baru|kronologis|chronological)\b/i.test(instructions) ||
+    /\b(berdasarkan\s+tanggal|sesuai\s+tanggal|urut(?:kan)?\s+tanggal|(?:sort|order)\s+by\s+date)\b/i.test(instructions);
   const urls = [...new Set([...field.links, ...(field.text.match(/https:\/\/[^\s<>]+/g) || [])]
     .map(target).filter(Boolean).map((item) => item.url))];
   const handle = field.text.match(/@([\w.]+)/)?.[1];
@@ -40,13 +43,13 @@ export function suggest(field, profiles) {
     const profile = target(guessed);
     if (profile) urls.push(profile.url);
   }
-  return { type, urls, top, count: count ? Number(count[1]) : Math.max(urls.length, 1) };
+  return { type, urls, chronological, count: count ? Number(count[1]) : Math.max(urls.length, 1) };
 }
 
 // This function is serialized by chrome.scripting. Never interact with social controls.
-export function inspectSocial(task, grid, count = 5) {
+export function inspectSocial(task, grid, count = 5, permissionCheck = false) {
   const clean = (value) => value.replace(/\/$/, "");
-  if (document.hidden) return "hidden";
+  if (!permissionCheck && document.hidden) return "hidden";
   const ig = task.platform === "instagram";
   const igPost = ig && task.type === "like" && !grid;
   const matchesTarget = (url) => {
@@ -60,6 +63,7 @@ export function inspectSocial(task, grid, count = 5) {
       (!expected[1] || !actual[1] || expected[1].toLowerCase() === actual[1].toLowerCase());
   };
   if (!matchesTarget(location)) return "changed";
+  if (permissionCheck) return location.href;
   const visible = (node) => {
     const rect = node.getBoundingClientRect();
     if (!rect.width || !rect.height || !node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
@@ -103,9 +107,15 @@ export function inspectSocial(task, grid, count = 5) {
       }
       return [...posts.values()];
     }
-    const selector =
-      '[data-e2e=user-post-item] a[href],main a[href*="/video/"]';
-    return [...document.querySelectorAll(selector)].filter(visible).slice(0, 15).map((a) => a.href);
+    const posts = new Set();
+    const profile = clean(location.pathname).toLowerCase();
+    for (const a of document.querySelectorAll('[data-e2e=user-post-item] a[href], main a[href*="/video/"], main a[href*="/photo/"]')) {
+      const post = a.pathname.match(/^(\/@[\w.]{2,24})\/(video|photo)\/\d+\/?$/);
+      if (a.origin !== location.origin || post?.[1].toLowerCase() !== profile || !visible(a)) continue;
+      posts.add(a.origin + clean(a.pathname));
+      if (posts.size === count) break;
+    }
+    return [...posts];
   }
   const selector = task.type === "follow" ?
     (ig ? 'header button, header [role=button]' : '[data-e2e=follow-button]') :

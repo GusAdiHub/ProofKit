@@ -66,6 +66,22 @@ Versi 0.1.7 menambahkan log upload per kolom. Fixture menguji lima lampiran seba
 
 Versi 0.1.8 meneruskan pengambilan bukti ketika pengguna memilih tab di jendela lain. Fixture panel lulus untuk perpindahan tab di jendela lain dan membuang hasil saat tab berubah di jendela target. Uji lokal Brave dengan dua jendela mengonfirmasi API mengambil halaman sintetis yang benar ketika jendela lain fokus. Uji antrean live tetap BLOCKED sampai pengguna reload ekstensi, memberi izin di tab target yang sudah siap, berpindah jendela, dan memeriksa pratinjau bukti.
 
+Pengguna melaporkan Brave menandai tab target tersembunyi saat pindah jendela. Versi 0.1.9 menunggu hingga total 60 detik dalam satu pemeriksaan, melanjutkan dengan verifikasi baru saat tab terlihat kembali, dan membuang frame yang tidak dapat diverifikasi. Uji antrean live masih BLOCKED. Ulangi perpindahan jendela, lalu pilih tab target kembali saat panel menunggu dan pastikan antrean berlanjut.
+
+Log pengguna menunjukkan empat kolom terkonfirmasi dan kolom Like berhenti sebelum Google Picker dibuka. Pengguna mengonfirmasi 10 bukti disiapkan untuk kolom yang hanya menerima satu file. Versi 0.1.10 membedakan kegagalan validasi jumlah, ukuran, dan tipe file. Setelah file lolos validasi dan diserahkan, verifikasi 6–10 lampiran diberi 60 detik. Fixture menyelesaikan 10 lampiran yang muncul bertahap dalam 40 detik dan melanjutkan ke kolom berikutnya. Uji live 10 lampiran tetap BLOCKED sampai tersedia form dummy yang menerima 10 file pada kolom Like.
+
+Versi 0.1.11 memakai persetujuan awal atas profil dan jumlah untuk pilihan grid. Ekstensi memakai urutan grid termasuk pinned dan langsung memeriksa setiap postingan. Grid yang belum lengkap memerlukan URL postingan secara manual. Verifikasi dan capture per postingan tetap berjalan. Uji live alur grid tanpa persetujuan kedua masih BLOCKED sampai diuji pengguna pada profil yang diizinkan.
+
+Versi 0.1.12 lulus validasi lokal di macOS (117 tes pytest). Panel diuji pada 360 px dan 1200 px dalam tema terang dan gelap. Fixture memastikan navigasi target berikutnya bertumpang tindih dengan satu penyimpanan, tombol mulai dan lampirkan menunggu hasil penyimpanan, dan kegagalan simpan tetap menyediakan unduhan. Picker simulasi mengonfirmasi lampiran hingga 10 file Like. **BLOCKED** untuk pengukuran waktu live dan uji form dummy revisi ini. Reload versi terbaru di Brave, ukur durasi pengambilan dan upload secara terpisah pada skenario dua Follow dan sepuluh Like, lalu cek lampiran per kolom.
+
+Versi 0.1.13 memilih grid dari satu URL profil pada kolom Like, termasuk ketika label tidak menyebut “teratas”. Urutan grid mencakup pinned dan mengikuti jumlah yang disetujui. Instruksi terbaru atau urutan tanggal pada label atau isi kolom memerlukan URL postingan sesuai urutan yang diminta. **BLOCKED** untuk uji live di Brave. Setelah reload, uji satu URL profil pada kolom Like tanpa kata “teratas” di form dummy, lalu cocokkan urutan dan jumlah dengan grid. **Gate 1 tetap BLOCKED** dengan rincian di bawah.
+
+Versi 0.1.14 memberi sekitar 15 detik saat tab terlihat untuk membaca Like TikTok. Kontrol Like yang muncul terlambat setelah video berjalan masih dugaan. Fixture menguji capture setelah status positif melewati batas lama 5 detik, jeda saat tab tersembunyi, dan jalur manual tanpa capture saat status tetap belum pasti. **BLOCKED** untuk uji live di Brave. Setelah reload, ulangi pada video yang sudah disukai dan cocokkan bukti dengan video target.
+
+Versi 0.1.15 menampilkan urutan situs sebelum persetujuan, mengelompokkan antrean menurut origin, dan memakai popup toolbar per tab saat izin diperlukan. Pemeriksaan tab tersembunyi dapat dilanjutkan oleh event saat jendela target kembali fokus atau tab target diaktifkan. **BLOCKED** untuk uji live di Brave. Reload ekstensi, uji urutan IG → TikTok → IG di form dummy dan periksa bahwa UI menampilkan IG → TikTok, izin IG dipakai ulang, dan pengambilan berlanjut dengan bukti yang benar setelah pindah jendela.
+
+Versi 0.1.16 membisukan tab sosial baru sebelum navigasi. Fixture memeriksa urutan panggilan API, pemakaian ulang tab lintas situs, dan penghentian saat pembisuan ditolak. Chromium lokal mengonfirmasi status bisu bertahan lintas origin. **BLOCKED** untuk uji autoplay live di Brave. Setelah reload ke 0.1.16, periksa indikator bisu dan suara saat tab ProofKit berpindah antara video Instagram/Reels dan TikTok.
+
 **Status Gate 1 (2026-12-26): BELUM LULUS.**
 | Area | Fixture/otomatis | Live |
 |---|---|---|

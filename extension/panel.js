@@ -12,9 +12,9 @@ let snapshot;
 let socialId;
 let storageTab;
 let active = false;
-let approval;
-let activation;
-let waitingUrl;
+let permissionWait;
+let wakeVisibility;
+let lastTargetUrl;
 let attempted = false;
 let uploadStartedAt;
 let lastCaptureAt = -Infinity;
@@ -88,14 +88,7 @@ function drawRow(field, index, profiles) {
     count.min = 1;
     count.max = 10;
     count.value = suggestion.count;
-    const gridLabel = element(box, "label");
-    const fromGrid = element(gridLabel, "input");
-    fromGrid.type = "checkbox";
-    fromGrid.checked = suggestion.top;
-    gridLabel.append(" Pilih postingan dari grid profil");
-    gridLabel.hidden = action.value !== "like";
-    action.onchange = () => { gridLabel.hidden = action.value !== "like"; };
-    Object.assign(row, { action, input, count, fromGrid });
+    Object.assign(row, { action, input, count, chronological: suggestion.chronological });
   } else if (field.kind === "checkbox") {
     label.id = "question-" + index;
     const group = element(box, "div");
@@ -134,20 +127,26 @@ function buildPlan() {
     const urls = row.input.value.trim().split(/\s+/).filter(Boolean).map(target);
     const count = row.count.valueAsNumber;
     const label = row.field.label;
-    const kind = row.action.value === "like" ? "URL postingan" : "URL profil";
+    const like = row.action.value === "like";
+    const kind = like ? "URL postingan" : "URL profil";
+    const sources = like && !row.chronological ? "satu URL profil atau URL postingan" : kind;
     if (!row.count.checkValidity() || !Number.isInteger(count)) {
       throw new Error(label + ". Jumlah bukti harus 1–" + row.count.max + ".");
     }
     if (urls.some((url) => !url)) {
-      throw new Error(label + ". Periksa tautannya. Masukkan " + kind + " Instagram atau TikTok yang diawali https://.");
+      throw new Error(label + ". Periksa tautannya. Masukkan " + sources + " Instagram atau TikTok yang diawali https://.");
     }
-    const grid = row.fromGrid.checked && row.action.value === "like" && urls.length === 1 && urls[0].type === "follow";
-    if (!grid && (urls.length !== count || urls.some((url) => url.type !== row.action.value))) {
-      const valid = urls.filter((url) => url.type === row.action.value).length;
-      const profile = row.action.value === "like" && urls.length === 1 && urls[0].type === "follow";
-      throw new Error(label + ". Perlu " + count + " " + kind + " (" + valid + " terbaca). " +
-        (profile ? "Centang Pilih postingan dari grid profil, atau masukkan URL postingan satu per baris." :
-          "Masukkan satu URL per baris."));
+    const grid = like && urls.length === 1 && urls[0].type === "follow";
+    if (grid && row.chronological) {
+      throw new Error(label + ". Urutan tanggal tidak bisa dipastikan dari grid. Masukkan " + count +
+        " URL postingan sesuai instruksi, satu per baris.");
+    }
+    if (!grid && urls.some((url) => url.type !== row.action.value)) {
+      throw new Error(label + ". Masukkan " + sources + " saja, satu URL per baris.");
+    }
+    if (!grid && urls.length !== count) {
+      throw new Error(label + ". Perlu " + count + " " + kind + " (" + urls.length +
+        " terbaca). Masukkan satu URL per baris.");
     }
     for (const item of urls) {
       const key = item.platform === "instagram" && item.type === "like"
@@ -159,6 +158,30 @@ function buildPlan() {
     }
   }
   return planned;
+}
+
+function groupByOrigin(plan) {
+  const groups = new Map();
+  for (const step of plan) {
+    const origin = new URL(step.item.url).origin;
+    if (!groups.has(origin)) groups.set(origin, []);
+    groups.get(origin).push(step);
+  }
+  return groups;
+}
+
+function previewPlan() {
+  const summary = byId("queue-order");
+  summary.replaceChildren();
+  try {
+    for (const [origin, steps] of groupByOrigin(buildPlan())) {
+      const count = steps.reduce((total, step) =>
+        total + (step.grid ? step.row.count.valueAsNumber : 1), 0);
+      element(summary, "li", new URL(origin).hostname + " · " + count + " bukti");
+    }
+  } catch {
+    element(summary, "li", "Periksa URL dan jumlah bukti untuk melihat urutan situs.");
+  }
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -173,10 +196,15 @@ chrome.runtime.onMessage.addListener((request, sender, reply) => {
     reply(true);
     return;
   }
-  if (sender.id === chrome.runtime.id && active && request.activate === socialId) {
-    activation?.();
-    reply(true);
-    return;
+  const wait = permissionWait;
+  const fromPopup = wait?.popup && request.permissionToken === wait.token &&
+    sender.url?.split("#")[0] === chrome.runtime.getURL("permission.html");
+  // onClicked is only dispatched when the browser does not open an action popup.
+  const fromToolbar = wait && !sender.tab && request.activate === wait.tabId;
+  if (sender.id === chrome.runtime.id && active && (fromPopup || fromToolbar)) {
+    confirmPermission(wait, fromPopup ? request.tabId : request.activate)
+      .then((accepted) => reply(fromToolbar || accepted));
+    return true;
   }
   reply(false);
   if (sender.id === chrome.runtime.id && request.activate === formId && snapshot?.diagnostic) {
@@ -185,48 +213,133 @@ chrome.runtime.onMessage.addListener((request, sender, reply) => {
   }
 });
 
-async function openTarget(item) {
+async function confirmPermission(wait, tabId) {
+  if (tabId !== wait.tabId) return false;
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (!tab.active || tab.windowId !== panel.windowId || tab.pendingUrl ||
+        tab.status !== "complete" || !tab.url) return false;
+    const url = await inject(tabId, inspectSocial, wait.item, false, 1, true);
+    const current = await chrome.tabs.get(tabId);
+    if (!active || permissionWait !== wait || !current.active ||
+        current.windowId !== tab.windowId || current.pendingUrl ||
+        current.status !== "complete" || current.url !== tab.url) return false;
+    if (url !== current.url) {
+      wait.finish(new Error("Alamat tab berbeda dari target yang disetujui. Periksa secara manual."));
+      return false;
+    }
+    return wait.finish();
+  } catch {
+    return false;
+  }
+}
+
+async function requestPermission(item) {
+  const tabId = socialId;
+  const token = crypto.randomUUID();
+  let resolveWait;
+  const done = new Promise((resolve) => { resolveWait = resolve; });
+  const wait = {
+    tabId, token, item, popup: true,
+    finish(error) {
+      if (!resolveWait) return false;
+      resolveWait(error);
+      resolveWait = undefined;
+      return true;
+    },
+  };
+  const onRemoved = (id) => {
+    if (id === tabId) wait.finish(new Error("Tab target ditutup."));
+  };
+  const timer = setTimeout(() => wait.finish(new Error(
+    "Izin belum diterima dalam 60 detik. Buka tab target lalu mulai lagi."
+  )), 60000);
+  permissionWait = wait;
+  chrome.tabs.onRemoved.addListener(onRemoved);
+  try {
+    try {
+      await chrome.action.setPopup({ tabId, popup: "permission.html#" + token });
+    } catch {
+      wait.popup = false;
+    }
+    checkActive();
+    await Promise.all([
+      chrome.action.setBadgeText({ tabId, text: "Izin" }),
+      chrome.action.setTitle({ tabId, title: "ProofKit · Izin tab target" }),
+    ]);
+    message(wait.popup
+      ? "Izin diperlukan untuk " + new URL(item.url).hostname +
+        ". Dalam 60 detik, klik ProofKit di toolbar tab target, lalu pilih Lanjutkan."
+      : "Popup tidak tersedia. Dalam 60 detik, klik ProofKit di toolbar tab target untuk melanjutkan.");
+    const error = await done;
+    if (error) throw error;
+    checkActive();
+  } catch (error) {
+    message("Periksa status izin dan target sebelum memulai lagi.");
+    throw error;
+  } finally {
+    permissionWait = null;
+    clearTimeout(timer);
+    chrome.tabs.onRemoved.removeListener(onRemoved);
+    await clearPermissionAction(tabId);
+  }
+}
+
+async function clearPermissionAction(tabId) {
+  await Promise.allSettled([
+    chrome.action.setBadgeText({ tabId, text: "" }),
+    chrome.action.setPopup?.({ tabId, popup: "" }),
+    chrome.action.setTitle({ tabId, title: chrome.runtime.getManifest().action.default_title }),
+  ]);
+}
+
+window.addEventListener("pagehide", () => {
+  active = false;
+  wakeVisibility?.();
+  if (permissionWait) void clearPermissionAction(permissionWait.tabId);
+});
+
+async function openTarget(item, firstTarget) {
   checkActive();
   const current = socialId && await chrome.tabs.get(socialId).catch(() => null);
-  const resume = current && waitingUrl === item.url && !current.url;
+  checkActive();
+  const resume = current && !current.url && lastTargetUrl === item.url;
   if (current && !resume && !target(current.url)) {
     throw new Error("Tab sosial berpindah ke login atau halaman lain. Periksa manual.");
   }
   if (!current) {
-    socialId = (await chrome.tabs.create({ url: "about:blank", windowId: panel.windowId })).id;
+    const tab = await chrome.tabs.create({
+      url: "about:blank", windowId: panel.windowId, active: firstTarget,
+    });
+    checkActive();
+    try {
+      // Mute once before navigation so the browser can honor a later user unmute.
+      await chrome.tabs.update(tab.id, { muted: true });
+    } catch {
+      checkActive();
+      throw new Error("Tab sosial gagal dibisukan. Tutup tab kosong lalu coba lagi, atau periksa target secara manual.");
+    }
+    socialId = tab.id;
   }
+  checkActive();
   if (!resume && target(current?.url)?.url !== item.url) {
-    await chrome.tabs.update(socialId, { url: item.url, active: true });
-  } else await focus(socialId);
+    await chrome.tabs.update(socialId, { url: item.url });
+  }
+  lastTargetUrl = item.url;
   const deadline = Date.now() + 20000;
   while (Date.now() < deadline) {
     checkActive();
     const tab = await chrome.tabs.get(socialId);
-    if (!tab.active) throw new Error("Tab target harus aktif.");
     if (tab.status !== "complete" || tab.pendingUrl || tab.url === "about:blank") {
       await sleep(150);
       continue;
     }
-    if (!tab.url) {
-      waitingUrl = item.url;
-      message("Di tab target, klik ikon P ProofKit dalam 60 detik untuk memberi izin sementara.");
-      await chrome.action.setBadgeText({ tabId: socialId, text: "Izin" });
-      try {
-        await new Promise((resolve, reject) => {
-          const timer = setTimeout(() => reject(new Error("Izin belum diterima. Klik Setujui target dan mulai lagi. Di tab target, klik ikon P ProofKit dalam 60 detik.")), 60000);
-          activation = () => { clearTimeout(timer); resolve(); };
-        });
-      } finally {
-        activation = null;
-        await chrome.action.setBadgeText({ tabId: socialId, text: "" });
-      }
-      checkActive();
-    }
-    waitingUrl = null;
+    if (!tab.url) await requestPermission(item);
     const ready = await chrome.tabs.get(socialId);
-    // inspectSocial verifies the exact post code in the loaded document before capture.
+    // inspectSocial verifies the exact target in the loaded document before capture.
     const loaded = target(ready.url);
-    if (!ready.active || !loaded || loaded.type !== item.type || loaded.platform !== item.platform) {
+    if (!loaded || loaded.type !== item.type || loaded.platform !== item.platform ||
+        new URL(ready.url).origin !== new URL(item.url).origin) {
       throw new Error("Periksa izin dan alamat tab target. Proses dihentikan.");
     }
     message("Memeriksa tab target. Biarkan tab itu aktif di jendelanya. Kamu bisa bekerja di jendela lain.");
@@ -235,31 +348,90 @@ async function openTarget(item) {
   throw new Error("Halaman target belum siap.");
 }
 
+function waitForVisibility(ms) {
+  return new Promise((resolve) => {
+    const onFocus = (windowId) => {
+      if (windowId === panel.windowId) finish();
+    };
+    const onActivate = ({ tabId }) => {
+      if (tabId === socialId) finish();
+    };
+    const onRemoved = (tabId) => {
+      if (tabId === socialId) finish();
+    };
+    function finish() {
+      clearTimeout(timer);
+      chrome.windows?.onFocusChanged.removeListener(onFocus);
+      chrome.tabs.onActivated.removeListener(onActivate);
+      chrome.tabs.onRemoved?.removeListener(onRemoved);
+      wakeVisibility = undefined;
+      resolve();
+    }
+    const timer = setTimeout(finish, ms);
+    wakeVisibility = finish;
+    chrome.windows?.onFocusChanged.addListener(onFocus);
+    chrome.tabs.onActivated.addListener(onActivate);
+    chrome.tabs.onRemoved?.addListener(onRemoved);
+  });
+}
+
 async function observe(item, grid, count = 1) {
+  const tiktokLike = !grid && item.platform === "tiktok" && item.type === "like";
+  const unknownLimit = tiktokLike ? 15000 : 5000;
+  let waitingForLike = false;
   let previous = "";
   const start = Date.now();
-  while (Date.now() - start < 45000) {
+  let pausedAt;
+  let pausedMs = 0;
+  while (Date.now() - start - pausedMs < 45000 || pausedAt !== undefined) {
     checkActive();
     const result = await inject(socialId, inspectSocial, item, grid, count);
+    const now = Date.now();
+    if (result === "hidden") {
+      if (pausedAt === undefined) {
+        pausedAt = now;
+        previous = "";
+        message("Menunggu tab target terlihat. Kembali ke tab target untuk melanjutkan otomatis.");
+      }
+      if (pausedMs + now - pausedAt >= 60000) {
+        throw new Error("Tab target belum terlihat setelah 60 detik. Buka tab target lalu mulai lagi.");
+      }
+      await waitForVisibility(Math.min(750, 60000 - pausedMs - (now - pausedAt)));
+      continue;
+    }
+    if (pausedAt !== undefined) {
+      pausedMs += now - pausedAt;
+      if (pausedMs >= 60000) {
+        throw new Error("Tab target belum terlihat setelah 60 detik. Buka tab target lalu mulai lagi.");
+      }
+      pausedAt = undefined;
+      message("Tab target terlihat. Pemeriksaan dilanjutkan.");
+    }
+    const elapsed = now - start - pausedMs;
     if (grid && Array.isArray(result)) {
       const key = JSON.stringify(result.slice(0, count));
       const stable = result.length && key === previous;
-      if (stable && (result.length >= count || Date.now() - start >= 10000)) return result;
+      if (stable && (result.length >= count || elapsed >= 10000)) return result;
       previous = key;
     } else if (grid) {
       previous = "";
     }
     if (result === "positive") return result;
     if (result === "pending") throw new Error("Requested masih menunggu persetujuan.");
-    if (result === "hidden") throw new Error("Tab target tidak terlihat. Kembalikan jendela Brave dan pilih tab target.");
     if (result === "changed") throw new Error("Alamat halaman tidak cocok dengan target yang disetujui. Periksa tab target.");
     if (result === "challenge") throw new Error("Login atau verifikasi terdeteksi. Hentikan dan gunakan jalur manual.");
     if (result === "blocked") throw new Error("Ada dialog di tab target. Periksa sendiri. Jika muncul verifikasi, hentikan proses.");
-    if (grid && Date.now() - start > 10000) {
+    if (grid && elapsed > 10000) {
       throw new Error("Grid profil belum terbaca. Pastikan tab profil menampilkan postingan, atau masukkan URL postingan satu per baris.");
     }
-    if (!grid && result !== "negative" && Date.now() - start > 5000) break;
-    const elapsed = Date.now() - start;
+    if (!grid && result !== "negative" && elapsed > unknownLimit) break;
+    if (tiktokLike && result === "unknown" && elapsed > 5000 && !waitingForLike) {
+      waitingForLike = true;
+      progress("Menunggu tombol Like TikTok siap diperiksa…");
+    } else if (waitingForLike && result === "negative") {
+      waitingForLike = false;
+      progress("Like TikTok belum aktif. Kamu bisa menekan Like di tab target.");
+    }
     await sleep(grid ? 900 : elapsed < 2500 ? 250 : 750);
   }
   throw new Error("Status " + (item.type === "like" ? "Like" : "Follow") +
@@ -276,32 +448,33 @@ async function choosePosts(row, profile) {
     if (post?.platform === profile.platform && post.type === "like") urls.add(post.url);
   }
   checkActive();
-  if (!urls.size) throw new Error("Tidak ada tautan postingan yang cocok di profil.");
-  row.status.textContent = Math.min(count, urls.size) + " dari " + count +
-    " tautan terbaca. Periksa urutan termasuk postingan yang disematkan." +
-    (urls.size < count ? " Tambahkan URL postingan yang kurang, satu per baris, sebelum menyetujui." : "");
-  row.input.value = [...urls].slice(0, count).join("\n");
-  row.input.rows = row.count.valueAsNumber;
-  row.input.disabled = false;
-  row.box.append(byId("approval"));
-  byId("approval").hidden = false;
-  await focus(panel.id);
-  row.input.focus();
-  byId("approval").scrollIntoView({ block: "center" });
-  await new Promise((resolve) => { approval = resolve; });
-  approval = null;
-  checkActive();
-  row.input.disabled = true;
-  byId("approval").hidden = true;
-  const posts = buildPlan().filter((step) => step.row === row);
-  if (posts.some((step) => step.grid || step.item.platform !== profile.platform)) {
-    throw new Error("Periksa daftar postingan.");
+  if (urls.size < count) {
+    throw new Error("Grid hanya memberi " + urls.size + " dari " + count +
+      " tautan. Masukkan semua URL postingan yang benar, satu per baris, lalu mulai lagi.");
   }
-  row.status.textContent = "Daftar disetujui.";
-  return posts;
+  const original = row.input.value;
+  row.input.value = [...urls].slice(0, count).join("\n");
+  try {
+    const posts = buildPlan().filter((step) => step.row === row);
+    row.input.rows = count;
+    row.status.textContent = "Memeriksa " + count + " postingan dari grid.";
+    return posts;
+  } catch (error) {
+    row.input.value = original;
+    throw error;
+  }
 }
 
 async function capture(item) {
+  const deadline = Date.now() + 105000;
+  do {
+    const data = await captureWhenVisible(item);
+    if (data) return data;
+  } while (Date.now() < deadline);
+  throw new Error("Tab target berubah berkali-kali. Pilih tab target dan mulai lagi.");
+}
+
+async function captureWhenVisible(item) {
   await observe(item, false);
   // Keep rapid captures spaced even if the next post loads from cache.
   await sleep(Math.max(300, 550 - (performance.now() - lastCaptureAt)));
@@ -318,18 +491,30 @@ async function capture(item) {
   chrome.tabs.onUpdated.addListener(onUpdate);
   try {
     const tab = await chrome.tabs.get(socialId);
-    if (!tab.active || tab.windowId !== windowId || tab.pendingUrl ||
-        await inject(socialId, inspectSocial, item, false) !== "positive" || changed) {
+    const before = await inject(socialId, inspectSocial, item, false);
+    if (before === "hidden" && tab.windowId === windowId && !tab.pendingUrl) return null;
+    if (!tab.active || tab.windowId !== windowId || tab.pendingUrl || before !== "positive" || changed) {
       throw new Error("Status belum stabil. Pastikan tab target aktif di jendelanya.");
     }
     checkActive();
     lastCaptureAt = performance.now();
-    const data = await chrome.tabs.captureVisibleTab(windowId, { format: "png" });
+    let data;
+    let captureError;
+    try {
+      data = await chrome.tabs.captureVisibleTab(windowId, { format: "png" });
+    } catch (error) {
+      captureError = error;
+    }
     const after = await chrome.tabs.get(socialId);
-    if (await inject(socialId, inspectSocial, item, false) !== "positive" ||
-        changed || !after.active || after.windowId !== windowId || after.pendingUrl || tab.url !== after.url) {
+    const observed = await inject(socialId, inspectSocial, item, false);
+    if (after.windowId === windowId && !after.pendingUrl && tab.url === after.url && observed === "hidden") {
+      return null;
+    }
+    if (observed !== "positive" || changed || !after.active || after.windowId !== windowId ||
+        after.pendingUrl || tab.url !== after.url) {
       throw new Error("Tab berubah saat pengambilan. Gambar dibuang.");
     }
+    if (captureError) throw captureError;
     return data;
   } finally {
     chrome.tabs.onActivated.removeListener(onActivate);
@@ -346,9 +531,7 @@ async function storeFrame(data, platform, group) {
   return response.status === 201 && (await response.json()).mode === "extension";
 }
 
-async function collect(row, item) {
-  const data = await capture(item);
-  checkActive();
+async function storeEvidence(row, item, data) {
   const group = [session, item.type, row.index, row.files.length + 1].join("_");
   const name = group + ".png";
   row.files.push({ name, data, url: item.url });
@@ -358,8 +541,9 @@ async function collect(row, item) {
   const link = element(row.box, "a", "Unduh " + name + " · " + item.url);
   link.href = data;
   link.download = name;
+  const status = element(row.box, "small", "Menyimpan ke VM…");
   const saved = await inject(storageTab, storeFrame, data, item.platform, group).catch(() => false);
-  element(row.box, "small", saved ? "Tersimpan di VM" : "Penyimpanan VM gagal. Unduh sebelum menutup tab.");
+  status.textContent = saved ? "Tersimpan di VM" : "Penyimpanan VM gagal. Unduh sebelum menutup tab.";
 }
 
 function controls(busy) {
@@ -370,7 +554,7 @@ function controls(busy) {
   byId("dummy").checked = false;
   byId("fill").disabled = true;
   for (const row of rows) {
-    for (const field of [row.input, row.action, row.count, row.fromGrid, row.value, ...(row.checks || [])]) {
+    for (const field of [row.input, row.action, row.count, row.value, ...(row.checks || [])]) {
       if (field) field.disabled = busy || attempted || (row.files.length > 0 && field !== row.value);
     }
   }
@@ -378,10 +562,11 @@ function controls(busy) {
 
 async function run() {
   progress("Memeriksa daftar target…");
-  const queue = buildPlan();
+  const queue = [...groupByOrigin(buildPlan()).values()].flat();
   if (!queue.length) throw new Error("Pilih minimal satu target.");
   active = true;
   controls(true);
+  let pendingStorage;
   try {
     const url = "http://127.0.0.1:8086/manual.html";
     progress("Memeriksa koneksi ke penyimpanan VM…");
@@ -396,15 +581,21 @@ async function run() {
         !!document.getElementById("share")).catch(() => false)) {
       throw new Error("Penyimpanan VM belum bisa dibuka. Aktifkan tunnel SSH, lalu cek " + url + " di Brave.");
     }
+    let firstTarget = true;
     while (queue.length) {
       const { row, item, grid } = queue.shift();
       if (row.files.some((file) => file.url === item.url)) continue;
       progress("Membuka target " + row.field.label + " · " + item.url);
       try {
-        await openTarget(item);
+        await openTarget(item, firstTarget);
+        firstTarget = false;
         if (grid) queue.unshift(...await choosePosts(row, item));
         else {
-          await collect(row, item);
+          // Let navigation overlap the previous save, with only one save in flight.
+          await pendingStorage;
+          const data = await capture(item);
+          checkActive();
+          pendingStorage = storeEvidence(row, item, data);
           row.status.textContent = row.files.length + " dari " + row.count.valueAsNumber + " bukti diambil.";
         }
       } catch (error) {
@@ -413,24 +604,26 @@ async function run() {
         throw error;
       }
     }
+    if (pendingStorage) progress("Menunggu hasil penyimpanan VM…");
+    await pendingStorage;
+    checkActive();
     progress("Pengambilan selesai. Periksa hasil per kolom sebelum melanjutkan.");
   } finally {
+    await pendingStorage;
     active = false;
-    byId("approval").hidden = true;
     controls(false);
-    await focus(panel.id);
   }
 }
 
 byId("start").onclick = () => run().catch((error) => progress(error.message, true));
 byId("stop").onclick = () => {
   active = false;
-  activation?.();
-  approval?.();
+  permissionWait?.finish();
+  wakeVisibility?.();
 };
-byId("confirm").onclick = () => approval?.();
 byId("return").onclick = () => focus(formId).catch(() => message("Tab form sudah ditutup."));
 byId("fields").oninput = () => {
+  if (!active) previewPlan();
   byId("dummy").checked = false;
   byId("fill").disabled = true;
 };
@@ -536,8 +729,9 @@ async function readForm() {
     profiles.set(handle, profiles.has(handle) ? null : url);
   }
   snapshot.fields.forEach((field, index) => drawRow(field, index, profiles));
+  previewPlan();
   byId("review").hidden = false;
-  message("Saat dimulai, ProofKit membuka penyimpanan VM lewat SSH dan menyimpan gambar terverifikasi di sana. Klik ikon ProofKit saat muncul badge Izin di tab sosial. Biarkan tab target aktif hingga 45 detik.");
+  message("Saat dimulai, ProofKit membuka penyimpanan VM lewat SSH dan menyimpan gambar terverifikasi di sana. Biarkan tab target aktif hingga 45 detik.");
 }
 
 readForm().catch(() => {

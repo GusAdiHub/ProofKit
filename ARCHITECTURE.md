@@ -88,7 +88,7 @@ Task status: `pending`, `waiting_user`, `verified`, `manual_review`, `evidence_s
 
 ## 7. Parser dan evidence
 - Pembacaan form utama: `extract_visible_form` pada tab form remote browser (read-only). Fallback: `google_forms_extract.js` pada HTML yang diunggah pengguna via `set_content`, atau parser teks tempelan; semua isi adalah data tak tepercaya. Kenali Follow/Ikuti, Like/Sukai, top/teratas, terbaru, angka. Simpan teks sumber. Intent tidak jelas/bertentangan wajib dikoreksi. Identitas kolom diskop per section.
-- Daftar post yang dikonfirmasi dibekukan per form; top grid termasuk pinned kecuali instruksi lain; latest-by-date perlu bukti atau pilihan manual.
+- Daftar post dibekukan per form setelah dibaca dari profil dan jumlah yang disetujui atau dari URL yang dimasukkan pengguna. Urutan top grid termasuk pinned kecuali instruksi lain. Urutan terbaru berdasarkan tanggal perlu bukti atau pilihan manual.
 - Observasi status memeriksa gate, identitas target, overlay, dan label stabil sebelum capture. `Requested`, UI ambigu, dan konten tak terakses bukan verified.
 - Capture viewport nyata (`page.screenshot`) tanpa mengubah DOM; tulis PNG atomik di `/data/evidence/<form-slug>_<form-uuid>/<platform>/<handle>_<action>_<nn>_<task-id>.png`, hash, validasi file sebelum mengubah status.
 - Auto-fill (`form_filler.py`): isi kolom teks/pilihan dari profil sesuai mapping yang disetujui, dengan locator semantik per kolom (label + section), lalu baca ulang nilainya. Tidak menekan Submit/Next tanpa persetujuan alur section.

@@ -9,7 +9,7 @@ from playwright.async_api import Error, Page, Route, expect
 
 from proofkit.automation.browser import BrowserManager, TabRole
 
-from .test_browser_fixtures import FORM_URL, IG_PROFILE, render, serve
+from .test_browser_fixtures import FORM_URL, IG_PROFILE, TT_PROFILE, render, serve
 
 pytestmark = pytest.mark.browser
 EXTENSION = Path(__file__).parents[2] / "extension"
@@ -20,7 +20,10 @@ async def load_adapter(page: Page, filename: str, name: str) -> None:
     await page.evaluate(f"() => {{ {code}\n window.adapter = {name}; }}")
 
 
-def test_panel_start_shows_validation_and_storage_failure(tmp_path: Path) -> None:
+@pytest.mark.parametrize("chronological", ["", "label", "latest_description", "date_order"])
+def test_panel_start_shows_validation_and_storage_failure(
+    tmp_path: Path, chronological: str
+) -> None:
     async def scenario() -> None:
         base = "https://proofkit.test/"
         fields = [
@@ -31,6 +34,12 @@ def test_panel_start_shows_validation_and_storage_failure(tmp_path: Path) -> Non
                 "LIKE 10 POSTINGAN @akun.satu",
             )
         ]
+        if chronological == "label":
+            fields[-1]["label"] += " LATEST"
+        if chronological == "latest_description":
+            fields[-1]["text"] += "\nGunakan postingan terbaru."
+        if chronological == "date_order":
+            fields[-1]["text"] += "\nUrutkan berdasarkan tanggal unggah."
         async with BrowserManager(tmp_path / "profile", headless=True) as browser:
             await browser.context.route(
                 base + "panel.html*", lambda route: route.fulfill(path=EXTENSION / "panel.html")
@@ -76,11 +85,47 @@ def test_panel_start_shows_validation_and_storage_failure(tmp_path: Path) -> Non
             await expect(page.locator("#title"), str(errors)).to_have_text("Fixture")
             start = page.get_by_role("button", name="Setujui target dan mulai")
             status = page.locator("#progress")
-            await start.click()
-            await expect(status).to_contain_text("Centang Pilih postingan dari grid profil")
-            assert await page.evaluate("storageChecks") == 0
+            like = page.locator("#target-2")
+            follow = page.locator("#target-0")
+            profile = "https://www.instagram.com/akun.satu/"
+            post = "https://www.instagram.com/p/post0/"
+            await expect(
+                page.get_by_role("checkbox", name="Pilih postingan dari grid profil")
+            ).to_have_count(0)
+            await expect(like).to_have_value(profile)
+            if chronological:
+                await start.click()
+                await expect(status).to_contain_text(
+                    "Urutan tanggal tidak bisa dipastikan dari grid. Masukkan 10 URL postingan"
+                )
+                assert await page.evaluate("storageChecks") == 0
+            else:
+                for value, error in (
+                    (profile + "\n" + post, "Masukkan satu URL profil atau URL postingan saja"),
+                    (profile + "\nhttps://www.instagram.com/akun.dua/", "Masukkan satu URL profil"),
+                    ("https://example.test/p/post0/", "Periksa tautannya"),
+                    (post, "Perlu 10 URL postingan (1 terbaca)"),
+                ):
+                    await like.fill(value)
+                    await start.click()
+                    await expect(status).to_contain_text(error)
+                await like.fill(profile)
+                count = page.get_by_role("spinbutton", name="Jumlah bukti").nth(2)
+                await count.fill("11")
+                await start.click()
+                await expect(status).to_contain_text("Jumlah bukti harus 1\N{EN DASH}10")
+                await count.fill("10")
+                await follow.fill(post)
+                await start.click()
+                await expect(status).to_contain_text("Masukkan URL profil saja")
+                await follow.fill(profile)
+                assert await page.evaluate("storageChecks") == 0
 
-            await page.get_by_role("checkbox", name="Pilih postingan dari grid profil").check()
+                await start.click()
+                await expect(status).to_contain_text("Penyimpanan VM belum bisa dibuka")
+                assert await page.evaluate("navigation") == []
+
+            await like.fill("\n".join(f"https://www.instagram.com/p/post{i}/" for i in range(10)))
             await start.click()
             await expect(status).to_contain_text("Penyimpanan VM belum bisa dibuka")
             assert await page.evaluate("navigation") == []
@@ -88,23 +133,28 @@ def test_panel_start_shows_validation_and_storage_failure(tmp_path: Path) -> Non
             await page.evaluate("window.storageReady = true")
             await start.click()
             await expect(status).to_contain_text("Fixture: tab sosial dihentikan")
-            assert await page.evaluate("navigation") == ["https://www.instagram.com/akun.satu/"]
-
-            await page.get_by_role("checkbox", name="Pilih postingan dari grid profil").uncheck()
-            await page.locator("#target-2").fill(
-                "\n".join(f"https://www.instagram.com/p/post{i}/" for i in range(10))
-            )
-            await start.click()
-            await expect(status).to_contain_text("Fixture: tab sosial dihentikan")
-            assert await page.evaluate("storageChecks") == 3
+            assert await page.evaluate("navigation") == [profile]
+            assert await page.evaluate("storageChecks") == (2 if chronological else 3)
 
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("other_window", [True, False])
-def test_panel_capture_checks_tab_activation_in_target_window(
-    tmp_path: Path, other_window: bool
-) -> None:
+@pytest.mark.parametrize(
+    "event",
+    [
+        "other_window",
+        "target_window",
+        "hidden",
+        "hidden_at_capture",
+        "resume_on_focus",
+        "resume_on_activation",
+        "grid",
+        "tiktok_delayed_like",
+        "tiktok_unknown_timeout",
+        "tiktok_negative_then_manual_like",
+    ],
+)
+def test_panel_capture_requires_stable_visible_positive(tmp_path: Path, event: str) -> None:
     async def scenario() -> None:
         base = "https://proofkit.test/"
         async with BrowserManager(tmp_path / "profile", headless=True) as browser:
@@ -118,11 +168,30 @@ def test_panel_capture_checks_tab_activation_in_target_window(
 
             await browser.context.route("**/*", serve_panel)
             page = await browser.page(TabRole.FORM)
-            await page.add_init_script(f"window.activationWindow = {2 if other_window else 1};")
+            await page.add_init_script(f"window.windowEvent = {json.dumps(event)};")
             await page.add_init_script("""window.chrome ??= {};
                 const activations = new Set();
+                const focuses = new Set();
+                window.resumeVisibility = () => {
+                  window.targetHidden = false;
+                  if (windowEvent === 'resume_on_focus') {
+                    for (const listener of focuses) listener(1);
+                  } else {
+                    for (const listener of activations) listener({ tabId: 3, windowId: 1 });
+                  }
+                };
+                window.listenerCount = () => activations.size + focuses.size;
+                chrome.windows = { onFocusChanged: {
+                  addListener: listener => focuses.add(listener),
+                  removeListener: listener => focuses.delete(listener),
+                } };
                 let socialUrl;
+                let observations = 0;
+                const label = windowEvent.startsWith('tiktok_') ? 'LIKE TIKTOK' :
+                  windowEvent === 'grid' ? 'LIKE 2 POSTINGAN IG @akun.satu' :
+                  'FOLLOW IG @akun.satu';
                 window.capturedWindows = [];
+                window.capturedUrls = [];
                 window.savedFrames = 0;
                 chrome.runtime = {
                   getManifest: () => ({ version: 'test' }), onMessage: { addListener() {} }
@@ -143,33 +212,485 @@ def test_panel_capture_checks_tab_activation_in_target_window(
                   onUpdated: { addListener() {}, removeListener() {} },
                   captureVisibleTab: async windowId => {
                     capturedWindows.push(windowId);
+                    capturedUrls.push(socialUrl);
                     // The user opens another tab, then returns before the post-capture check.
-                    for (const listener of activations) {
-                      listener({ windowId: activationWindow, tabId: 7 });
+                    if (windowEvent === 'target_window' || windowEvent === 'other_window') {
+                      for (const listener of activations) {
+                        listener({ windowId: windowEvent === 'other_window' ? 2 : 1, tabId: 7 });
+                      }
                     }
                     return 'data:image/png;base64,';
                   },
                 };
-                chrome.scripting = { executeScript: async ({ target, func }) => {
+                chrome.scripting = { executeScript: async ({ target, func, args }) => {
                   if (target.tabId === 1) return [{ result: {
                     title: 'Fixture', url: 'https://docs.google.com/forms/d/e/dummy/viewform',
-                    fields: [{ label: 'FOLLOW IG @akun.satu', text: 'Follow',
-                      links: [], options: [], kind: 'upload' }],
+                    fields: [{ label, text: label, links: [], options: [], kind: 'upload' }],
                   } }];
-                  if (target.tabId === 3) return [{ result: 'positive' }];
+                  if (target.tabId === 3) {
+                    if (args[1] === true) return [{ result: [
+                      'https://www.instagram.com/p/pinned/', 'https://www.instagram.com/p/second/',
+                    ] }];
+                    observations++;
+                    if (windowEvent.startsWith('tiktok_')) return [{ result: window.likeStatus }];
+                    const hidden = window.targetHidden ||
+                      (windowEvent === 'hidden' && observations === 1) ||
+                      (windowEvent === 'hidden_at_capture' && [3, 4].includes(observations));
+                    return [{ result: hidden ? 'hidden' : 'positive' }];
+                  }
                   if (func.name === 'storeFrame') savedFrames++;
                   return [{ result: true }];
                 } };""")
+            tiktok = event.startswith("tiktok_")
+            resume = event.startswith("resume_")
+            if tiktok or resume:
+                await page.clock.install(time=0)
             await page.goto(base + "panel.html#1")
             await expect(page.locator("#title")).to_have_text("Fixture")
-            await page.locator("#target-0").fill("https://www.instagram.com/akun.satu/")
-            await page.get_by_role("button", name="Setujui target dan mulai").click()
+            if tiktok:
+                await page.locator("#target-0").fill("https://www.tiktok.com/@akun.satu/video/123/")
+                await page.evaluate(
+                    "status => { window.likeStatus = status; }",
+                    "negative" if event == "tiktok_negative_then_manual_like" else "unknown",
+                )
+            elif event == "grid":
+                await expect(page.locator("#target-0")).to_have_value(
+                    "https://www.instagram.com/akun.satu/"
+                )
+                await expect(page.get_by_role("spinbutton", name="Jumlah bukti")).to_have_value("2")
+            else:
+                await page.locator("#target-0").fill("https://www.instagram.com/akun.satu/")
+            start = page.get_by_role("button", name="Setujui target dan mulai")
+            if resume:
+                await page.evaluate("window.targetHidden = true")
+            if tiktok or resume:
+                await page.clock.pause_at(60)
+                await start.dispatch_event("click")
+            else:
+                await start.click()
+            if tiktok:
+                progress = page.locator("#progress")
+                status = page.locator("#status")
+                await expect(status).to_contain_text("Memeriksa tab target")
+                if event == "tiktok_negative_then_manual_like":
+                    await page.clock.run_for(16000)
+                    await expect(page.locator("#stop")).to_be_visible()
+                else:
+                    await page.clock.run_for(5700)
+                    await expect(progress).to_have_text(
+                        "Menunggu tombol Like TikTok siap diperiksa…"
+                    )
+                assert await page.evaluate("capturedUrls") == []
+                assert await page.evaluate("savedFrames") == 0
+
+                if event == "tiktok_unknown_timeout":
+                    await page.clock.run_for(8000)
+                    await expect(page.locator("#stop")).to_be_visible()
+                    await page.clock.run_for(2500)
+                    await expect(progress).to_contain_text("gunakan bukti manual")
+                    await expect(page.locator("#stop")).to_be_hidden()
+                    assert await page.evaluate("capturedUrls") == []
+                    assert await page.evaluate("savedFrames") == 0
+                    await expect(page.locator("#fields img")).to_have_count(0)
+                    return
+
+                if event == "tiktok_delayed_like":
+                    await page.evaluate("window.likeStatus = 'hidden'")
+                    await page.clock.run_for(12000)
+                    await expect(status).to_contain_text("Menunggu tab target terlihat")
+                    await page.evaluate("window.likeStatus = 'unknown'")
+                    await page.clock.run_for(2000)
+                    await expect(status).to_contain_text("Pemeriksaan dilanjutkan")
+                    await expect(page.locator("#stop")).to_be_visible()
+                    assert await page.evaluate("capturedUrls") == []
+
+                await page.evaluate("window.likeStatus = 'positive'")
+                await page.clock.run_for(1500)
+                assert await page.evaluate("capturedUrls") == [
+                    "https://www.tiktok.com/@akun.satu/video/123/"
+                ]
+
+            if resume:
+                await expect(page.locator("#status")).to_contain_text(
+                    "Menunggu tab target terlihat"
+                )
+                assert await page.evaluate("listenerCount()") == 2
+                assert await page.evaluate("capturedUrls") == []
+                await page.evaluate("resumeVisibility()")
+                await page.clock.run_for(400)
+                assert await page.evaluate("listenerCount()") == 0
+                assert await page.evaluate("capturedWindows") == [1]
+
+            saved = event != "target_window"
+            if event.startswith("hidden"):
+                await expect(page.locator("#status")).to_contain_text(
+                    "Menunggu tab target terlihat"
+                )
             await expect(page.locator("#progress")).to_contain_text(
-                "Pengambilan selesai" if other_window else "Gambar dibuang"
+                "Pengambilan selesai" if saved else "Gambar dibuang"
             )
-            assert await page.evaluate("capturedWindows") == [1]
-            assert await page.evaluate("savedFrames") == int(other_window)
-            await expect(page.locator("#fields img")).to_have_count(int(other_window))
+            capture_count = 2 if event in {"hidden_at_capture", "grid"} else 1
+            assert await page.evaluate("capturedWindows") == [1] * capture_count
+            saved_count = 2 if event == "grid" else int(saved)
+            assert await page.evaluate("savedFrames") == saved_count
+            await expect(page.locator("#fields img")).to_have_count(saved_count)
+            if event == "grid":
+                assert await page.evaluate("capturedUrls") == [
+                    "https://www.instagram.com/p/pinned/",
+                    "https://www.instagram.com/p/second/",
+                ]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "outcome", ["complete", "stop", "timeout", "changed", "fallback", "mute_rejected"]
+)
+def test_panel_permission_popup_and_origin_queue(tmp_path: Path, outcome: str) -> None:
+    async def scenario() -> None:
+        base = "https://proofkit.test/"
+        urls = [
+            "https://www.instagram.com/akun.satu/",
+            "https://www.tiktok.com/@akun.satu/",
+            "https://www.instagram.com/p/explicit/",
+        ]
+        fields = [
+            {"label": label, "text": label, "links": [url], "options": [], "kind": "upload"}
+            for label, url in zip(("FOLLOW IG", "FOLLOW TIKTOK", "LIKE IG"), urls, strict=True)
+        ]
+        async with BrowserManager(tmp_path / "profile", headless=True) as browser:
+
+            async def serve_panel(route: Route) -> None:
+                name = route.request.url.removeprefix(base).split("#")[0]
+                if name in {
+                    "panel.html",
+                    "panel.css",
+                    "panel.js",
+                    "form.js",
+                    "targets.js",
+                    "permission.html",
+                    "permission.js",
+                }:
+                    await route.fulfill(path=EXTENSION / name)
+                else:
+                    await route.abort()
+
+            await browser.context.route("**/*", serve_panel)
+            page = await browser.page(TabRole.FORM)
+            snapshot = {"fields": fields, "url": FORM_URL, "title": "Fixture"}
+            await page.add_init_script(f"window.snapshot = {json.dumps(snapshot)};")
+            await page.add_init_script(f"window.outcome = {json.dumps(outcome)};")
+            await page.add_init_script("""window.chrome ??= {};
+                let socialUrl;
+                let grantedOrigin;
+                let onMessage;
+                const approved = () => grantedOrigin === new URL(socialUrl).origin;
+                const removals = new Set();
+                window.permissionListeners = () => removals.size;
+                window.actionState = { popup: '', title: 'Default', badge: '' };
+                window.tabCalls = [];
+                window.captures = [];
+                window.socialActive = true;
+                window.approveOrigin = () => { grantedOrigin = new URL(socialUrl).origin; };
+                window.changeTarget = () => { socialUrl = new URL('/other/', socialUrl).href; };
+                window.send = (request, fromPopup = true) => new Promise(resolve =>
+                  onMessage(request, {
+                    id: 'proofkit', url: chrome.runtime.getURL(
+                      fromPopup ? actionState.popup : 'worker.js'),
+                  }, resolve));
+                chrome.runtime = {
+                  id: 'proofkit',
+                  getManifest: () => ({ version: 'test', action: { default_title: 'Default' } }),
+                  getURL: name => location.origin + '/' + name,
+                  onMessage: { addListener: listener => { onMessage = listener; } },
+                };
+                chrome.action = {
+                  setPopup: async ({tabId, popup}) => {
+                    if (tabId !== 3) throw new Error('Wrong tab for popup');
+                    if (outcome === 'fallback' && popup) throw new Error('Unsupported');
+                    actionState.popup = popup;
+                  },
+                  setTitle: async ({tabId, title}) => {
+                    if (tabId !== 3) throw new Error('Wrong tab for title');
+                    actionState.title = title;
+                  },
+                  setBadgeText: async ({tabId, text}) => {
+                    if (tabId !== 3) throw new Error('Wrong tab for badge');
+                    actionState.badge = text;
+                  },
+                };
+                const events = { addListener() {}, removeListener() {} };
+                chrome.tabs = {
+                  getCurrent: async () => ({ id: 9, windowId: 1 }),
+                  query: async () => [{ id: 2 }],
+                  create: async ({url}) => {
+                    tabCalls.push({ created: url, id: 3 });
+                    return { id: 3 };
+                  },
+                  get: async id => ({ status: 'complete', active: socialActive, windowId: 1,
+                    url: id === 3 && approved() ? socialUrl : undefined }),
+                  update: async (id, change) => {
+                    tabCalls.push({ id, ...change });
+                    if (id !== 3 || change.active) throw new Error('Unexpected tab activation');
+                    if ('muted' in change) {
+                      if (outcome === 'mute_rejected') throw new Error('Mute rejected');
+                      if (outcome === 'complete') {
+                        await new Promise(resolve => { window.finishMute = resolve; });
+                      }
+                      return;
+                    }
+                    socialUrl = change.url;
+                  },
+                  onActivated: events,
+                  onUpdated: events,
+                  onRemoved: {
+                    addListener: listener => removals.add(listener),
+                    removeListener: listener => removals.delete(listener),
+                  },
+                  captureVisibleTab: async () => {
+                    captures.push(socialUrl);
+                    return 'data:image/png;base64,';
+                  },
+                };
+                chrome.scripting = { executeScript: async ({ target, func, args }) => {
+                  if (target.tabId === 1) return [{ result: snapshot }];
+                  if (target.tabId !== 3) return [{ result: true }];
+                  if (!approved()) throw new Error('No activeTab access');
+                  if (args[3]) {
+                    return [{ result: args[0].url === socialUrl ? socialUrl : 'changed' }];
+                  }
+                  return [{ result: 'positive' }];
+                } };""")
+            if outcome == "timeout":
+                await page.clock.install(time=0)
+            await page.goto(base + "panel.html#1")
+            await expect(page.locator("#queue-order li")).to_have_text(
+                ["www.instagram.com · 2 bukti", "www.tiktok.com · 1 bukti"]
+            )
+            await page.locator("#start").click()
+            initial_calls = [{"created": "about:blank", "id": 3}, {"id": 3, "muted": True}]
+            if outcome == "mute_rejected":
+                await expect(page.locator("#progress")).to_contain_text(
+                    "Tab sosial gagal dibisukan. Tutup tab kosong lalu coba lagi"
+                )
+                await expect(page.locator("#start")).to_be_enabled()
+                assert await page.evaluate("tabCalls") == initial_calls
+                assert await page.evaluate("captures") == []
+                assert await page.evaluate("actionState.badge") == ""
+                return
+            if outcome == "complete":
+                await page.wait_for_function("typeof finishMute === 'function'")
+                assert await page.evaluate("tabCalls") == initial_calls
+                await page.evaluate("finishMute()")
+            await page.wait_for_function("actionState.badge === 'Izin'")
+            assert await page.evaluate("tabCalls") == [*initial_calls, {"id": 3, "url": urls[0]}]
+            assert await page.evaluate("captures") == []
+
+            if outcome == "fallback":
+                await expect(page.locator("#status")).to_contain_text("Popup tidak tersedia")
+                await page.evaluate("approveOrigin()")
+                assert await page.evaluate("send({ activate: 3 }, false)")
+                await page.wait_for_function(
+                    "captures.length === 2 && actionState.badge === 'Izin'"
+                )
+                await page.locator("#stop").click()
+            else:
+                popup_path = await page.evaluate("actionState.popup")
+                assert popup_path.startswith("permission.html#")
+                token = popup_path.split("#")[1]
+                request = {"permissionToken": token, "tabId": 3}
+                if outcome == "stop":
+                    await page.locator("#stop").click()
+                elif outcome == "timeout":
+                    await page.clock.fast_forward(60001)
+                elif outcome == "changed":
+                    await page.evaluate("changeTarget(); approveOrigin()")
+                    assert not await page.evaluate("request => send(request)", request)
+                else:
+                    assert not await page.evaluate("request => send(request)", request)
+                    await page.evaluate("approveOrigin(); window.socialActive = false")
+                    assert not await page.evaluate("request => send(request)", request)
+                    await page.evaluate("window.socialActive = true")
+                    assert not await page.evaluate("request => send(request, false)", request)
+                    assert not await page.evaluate(
+                        "request => send({...request, tabId: 2})", request
+                    )
+                    assert not await page.evaluate(
+                        "request => send({...request, permissionToken: 'stale'})", request
+                    )
+                    assert await page.evaluate("captures") == []
+
+                    popup = await browser.context.new_page()
+                    await popup.expose_function(
+                        "forwardPermission",
+                        lambda request: page.evaluate("request => send(request)", request),
+                    )
+                    await popup.add_init_script("""window.chrome ??= {};
+                        chrome.tabs = { query: async () => [{ id: 3 }] };
+                        chrome.runtime = { sendMessage: forwardPermission };
+                        window.close = () => { window.closeRequested = true; };
+                    """)
+                    await popup.goto(base + popup_path)
+                    await popup.get_by_role("button", name="Lanjutkan").click()
+                    await popup.wait_for_function("window.closeRequested", timeout=3000)
+                    await popup.close()
+                    await page.wait_for_function(
+                        "actionState.popup && actionState.popup !== " + json.dumps(popup_path)
+                    )
+                    assert await page.evaluate("captures") == [urls[0], urls[2]]
+                    assert not await page.evaluate("request => send(request)", request)
+                    assert await page.evaluate("""() => {
+                        approveOrigin();
+                        return send({ permissionToken: actionState.popup.split('#')[1], tabId: 3 });
+                    }""")
+
+            await expect(page.locator("#progress")).to_contain_text(
+                {
+                    "complete": "Pengambilan selesai",
+                    "stop": "Proses dihentikan",
+                    "timeout": "Izin belum diterima dalam 60 detik",
+                    "changed": "Alamat tab berbeda",
+                    "fallback": "Proses dihentikan",
+                }[outcome]
+            )
+            assert await page.evaluate("actionState") == {
+                "popup": "",
+                "title": "Default",
+                "badge": "",
+            }
+            assert await page.evaluate("permissionListeners()") == 0
+            if outcome == "complete":
+                assert await page.evaluate("tabCalls") == [
+                    *initial_calls,
+                    *({"id": 3, "url": url} for url in (urls[0], urls[2], urls[1])),
+                ]
+                assert await page.evaluate("captures") == [urls[0], urls[2], urls[1]]
+                for index, url in enumerate(urls):
+                    await expect(
+                        page.locator("#fields article").nth(index).locator("img")
+                    ).to_have_attribute("alt", url)
+            elif outcome != "fallback":
+                assert await page.evaluate("captures") == []
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_panel_storage_overlaps_navigation_and_drains(tmp_path: Path, stop: bool) -> None:
+    async def scenario() -> None:
+        base = "https://proofkit.test/"
+        urls = ["https://www.instagram.com/akun.satu/", "https://www.instagram.com/p/post2/"]
+        fields = [
+            {"label": label, "text": label, "links": [url], "options": [], "kind": "upload"}
+            for label, url in zip(("FOLLOW IG @akun.satu", "LIKE 1 POSTINGAN"), urls, strict=True)
+        ]
+        async with BrowserManager(tmp_path / "profile", headless=True) as browser:
+
+            async def serve_panel(route: Route) -> None:
+                name = route.request.url.removeprefix(base)
+                if name in {"panel.html", "panel.css", "panel.js", "form.js", "targets.js"}:
+                    await route.fulfill(path=EXTENSION / name)
+                else:
+                    await route.abort()
+
+            await browser.context.route("**/*", serve_panel)
+            page = await browser.page(TabRole.FORM)
+            snapshot = {"fields": fields, "url": FORM_URL, "title": "Fixture"}
+            await page.add_init_script(f"window.snapshot = {json.dumps(snapshot)};")
+            await page.add_init_script("""window.chrome ??= {};
+                let socialUrl;
+                window.navigation = [];
+                window.captures = [];
+                window.saves = [];
+                window.settle = [];
+                chrome.runtime = {
+                  getManifest: () => ({ version: 'test' }), onMessage: { addListener() {} },
+                };
+                const events = { addListener() {}, removeListener() {} };
+                chrome.tabs = {
+                  getCurrent: async () => ({ id: 9, windowId: 1 }),
+                  query: async () => [{ id: 2 }],
+                  create: async () => ({ id: 3 }),
+                  get: async id => ({ status: 'complete', active: true, windowId: 1,
+                    url: id === 3 ? socialUrl : undefined }),
+                  update: async (id, change) => {
+                    if (id !== 3 || !change.url) return;
+                    socialUrl = change.url;
+                    navigation.push(socialUrl);
+                  },
+                  onActivated: events,
+                  onUpdated: events,
+                  captureVisibleTab: async () => {
+                    captures.push(socialUrl);
+                    return 'data:image/png;base64,' + btoa(socialUrl);
+                  },
+                };
+                chrome.scripting = { executeScript: async ({ target, func, args }) => {
+                  if (target.tabId === 1) {
+                    if (!args.length) return [{ result: snapshot }];
+                    window.formEntries = args[0].entries;
+                    return [{ result: [] }];
+                  }
+                  if (target.tabId === 3) return [{ result: 'positive' }];
+                  if (func.name !== 'storeFrame') return [{ result: true }];
+                  saves.push(args);
+                  return new Promise((resolve, reject) => settle.push(
+                    saved => saved ? resolve([{ result: true }]) : reject(new Error('VM offline'))
+                  ));
+                } };""")
+            await page.goto(base + "panel.html#1")
+            await expect(page.locator("#title")).to_have_text("Fixture")
+            await page.get_by_role("combobox", name="Jenis tugas").nth(1).select_option("like")
+            await page.locator("#target-1").fill(urls[1])
+            start = page.locator("#start")
+            progress = page.locator("#progress")
+            fill = page.locator("#fill")
+            rows = page.locator("#fields article")
+            await start.click()
+
+            await page.wait_for_function("navigation.length === 2")
+            assert await page.evaluate("navigation") == urls
+            assert await page.evaluate("captures") == urls[:1]
+            assert await page.evaluate("saves.length") == 1
+            await expect(rows.nth(0)).to_contain_text("Menyimpan ke VM")
+            await page.evaluate("settle[0](false)")
+
+            await expect(rows.nth(0)).to_contain_text("Penyimpanan VM gagal")
+            await expect(rows.nth(1)).to_contain_text("Menyimpan ke VM")
+            assert await page.evaluate("captures") == urls
+            if stop:
+                await page.locator("#stop").click()
+            await expect(start).to_be_disabled()
+            await expect(page.locator("#dummy")).to_be_disabled()
+            await expect(fill).to_be_disabled()
+            await expect(progress).to_contain_text("Menunggu hasil penyimpanan VM")
+            await page.evaluate("settle[1](true)")
+
+            await expect(rows.nth(1)).to_contain_text("Tersimpan di VM")
+            await expect(progress).to_contain_text(
+                "Proses dihentikan" if stop else "Pengambilan selesai"
+            )
+            if stop:
+                await start.click()
+                await expect(progress).to_contain_text("Pengambilan selesai")
+
+            saves = await page.evaluate("saves")
+            assert len(saves) == 2
+            for index, (data, platform, group) in enumerate(saves):
+                assert platform == "instagram"
+                assert group.endswith(("_follow_0_1", "_like_1_1")[index])
+                link = rows.nth(index).get_by_role("link")
+                await expect(link).to_have_attribute("download", group + ".png")
+                await expect(link).to_have_attribute("href", data)
+                await expect(rows.nth(index).locator("img")).to_have_attribute("src", data)
+            assert saves[0][0] != saves[1][0]
+
+            await page.locator("#dummy").check()
+            await fill.click()
+            assert await page.evaluate("formEntries") == [
+                {"index": i, "files": [{"name": group + ".png", "data": data, "url": urls[i]}]}
+                for i, (data, _, group) in enumerate(saves)
+            ]
 
     asyncio.run(scenario())
 
@@ -348,6 +869,29 @@ def test_instagram_profile_grid_below_fold(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
+def test_tiktok_grid_keeps_visible_posts_from_selected_profile(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        html = """
+        <main><h1>contoh.akun</h1>
+          <p><a href="/@other/video/1">Post lain</a></p>
+          <p><a href="/@contoh.akun/video/2" hidden>Post tersembunyi</a></p>
+          <p><a href="/@contoh.akun/video/3?tab=1">Pertama</a></p>
+          <p><a href="/@contoh.akun/video/3?tab=2">Duplikat</a></p>
+          <p><a href="/@contoh.akun/photo/4">Kedua</a></p>
+          <p><a href="/@contoh.akun/video/5">Ketiga</a></p>
+        </main>
+        """
+        async with BrowserManager(tmp_path / "profile", headless=True) as browser:
+            await serve(browser.context, {TT_PROFILE: html})
+            page = await browser.goto(TabRole.SOCIAL, TT_PROFILE)
+            await load_adapter(page, "targets.js", "inspectSocial")
+            task = {"platform": "tiktok", "type": "follow", "url": TT_PROFILE}
+            links = await page.evaluate("task => adapter(task, true, 2)", task)
+            assert links == [f"{TT_PROFILE}/video/3", f"{TT_PROFILE}/photo/4"]
+
+    asyncio.run(scenario())
+
+
 def test_instagram_like_permalink_and_blockers(tmp_path: Path) -> None:
     async def scenario() -> None:
         url = "https://www.instagram.com/p/AbC123/"
@@ -478,7 +1022,7 @@ def test_picker_follow_then_likes_and_no_submit(
             plan["entries"][0]["files"] = files[:1]
             plan["entries"][1]["files"] = files
             results = await page.evaluate("plan => adapter(plan)", plan)
-            assert "manual" in results[1]["status"]
+            assert f"maksimal {like_count} file" in results[1]["status"]
             assert await page.evaluate("calls") == 1
             await page.reload()
             await load_adapter(page, "form.js", "formPage")
@@ -523,22 +1067,39 @@ def test_picker_follow_then_likes_and_no_submit(
     asyncio.run(scenario())
 
 
-def test_picker_continues_after_inline_attachments_and_logs_each_column(tmp_path: Path) -> None:
+@pytest.mark.parametrize("like_count", [5, 10])
+def test_picker_continues_after_inline_attachments_and_logs_each_column(
+    tmp_path: Path, like_count: int
+) -> None:
     async def scenario() -> None:
         picker_url = "https://docs.google.com/picker?dummy=1"
         picker = """
         <input type=file multiple accept="image/*" onchange="
-          for (const file of this.files) {
-            const chip = parent.document.createElement('span');
-            chip.textContent = file.name;
-            parent.current.append(chip);
+          const names = Array.from(this.files, file => file.name);
+          const form = parent;
+          const chips = form.current;
+          const dialog = frameElement.parentElement;
+          const add = (batch) => {
+            for (const name of batch) {
+              const chip = form.document.createElement('span');
+              chip.textContent = name;
+              chips.append(chip);
+            }
+          };
+          if (names.length === 10) {
+            add(names.slice(0, 2));
+            form.setTimeout(() => add(names.slice(2, 6)), 20000);
+            form.setTimeout(() => { add(names.slice(6)); dialog.remove(); }, 40000);
+          } else {
+            add(names);
+            dialog.remove();
           }
-          frameElement.parentElement.remove()">
+          ">
         """
         html = """
         <div role=list>
           <div role=listitem><h2 role=heading>Like</h2>
-            Upload up to 5 supported files: image. Max 10 MB per file.
+            Upload up to LIKE_COUNT supported files: image. Max 10 MB per file.
             <div role=button onclick="pick(this)">Add file</div>
             <div role=progressbar hidden></div><div class=chips></div>
           </div>
@@ -555,6 +1116,7 @@ def test_picker_continues_after_inline_attachments_and_logs_each_column(tmp_path
           }
         </script>
         """
+        html = html.replace("LIKE_COUNT", str(like_count))
         async with BrowserManager(tmp_path / "profile", headless=True) as browser:
             await serve(browser.context, {FORM_URL: html, picker_url: picker})
             page = await browser.goto(TabRole.FORM, FORM_URL)
@@ -566,20 +1128,30 @@ def test_picker_continues_after_inline_attachments_and_logs_each_column(tmp_path
             }""")
             plan = await page.evaluate("adapter()")
             image = await page.evaluate("document.createElement('canvas').toDataURL()")
-            files = [{"name": f"dummy_{i}.png", "data": image} for i in range(6)]
-            plan["entries"] = [{"index": 0, "files": files[:5]}, {"index": 1, "files": files[5:]}]
+            files = [{"name": f"dummy_{i}.png", "data": image} for i in range(like_count + 1)]
+            plan["entries"] = [
+                {"index": 0, "files": files[:like_count]},
+                {"index": 1, "files": files[like_count:]},
+            ]
             plan["trace"] = "dummy-trace"
-            results = await page.evaluate("plan => adapter(plan)", plan)
+            if like_count == 10:
+                await page.clock.install()
+                pending = asyncio.create_task(page.evaluate("plan => adapter(plan)", plan))
+                await expect(page.locator(".chips").first.locator("span")).to_have_count(2)
+                await page.clock.run_for(42000)
+                results = await asyncio.wait_for(pending, timeout=5)
+            else:
+                results = await page.evaluate("plan => adapter(plan)", plan)
             assert len(results) == 2 and all("Nama lampiran" in r["status"] for r in results)
             assert await page.locator(".chips").first.inner_text() == "".join(
-                file["name"] for file in files[:5]
+                file["name"] for file in files[:like_count]
             )
             messages = await page.evaluate("messages")
             confirmed = [
                 (msg["index"], msg["text"]) for msg in messages if "terkonfirmasi" in msg["text"]
             ]
             assert confirmed == [
-                (0, "5/5 nama lampiran terkonfirmasi."),
+                (0, f"{like_count}/{like_count} nama lampiran terkonfirmasi."),
                 (1, "1/1 nama lampiran terkonfirmasi."),
             ]
             assert all("dummy_" not in msg["text"] for msg in messages)

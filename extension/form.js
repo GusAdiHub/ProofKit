@@ -201,8 +201,15 @@ export async function formPage(plan) {
     const size = field.text.match(/(\d+(?:[.,]\d+)?)\s*MB\b/i);
     const maxBytes = size && Number(size[1].replace(",", ".")) * 1_000_000;
     const files = entry.files;
-    if (!limit || !maxBytes || !files?.length || files.length > Math.min(10, Number(limit[1])) ||
-        !/image|gambar|png/i.test(field.text)) return manual("Jumlah, tipe, atau batas ukuran kolom tidak cocok.");
+    if (!files?.length) return manual("Belum ada bukti untuk kolom ini.");
+    if (!limit || Number(limit[1]) < 1) return manual("Batas jumlah file di kolom tidak terbaca.");
+    if (files.length > Number(limit[1])) {
+      return manual("Disiapkan " + files.length + " PNG, tetapi kolom mengizinkan maksimal " +
+        Number(limit[1]) + " file.");
+    }
+    if (files.length > 10) return manual("ProofKit mendukung maksimal 10 file per kolom.");
+    if (!maxBytes) return manual("Batas ukuran per file di kolom tidak terbaca.");
+    if (!/image|gambar|png/i.test(field.text)) return manual("Kolom belum terverifikasi menerima file gambar.");
     if (new Set(files.map((file) => file.name)).size !== files.length ||
         item.querySelector('[aria-label*="remove" i],[aria-label*="hapus" i]')) {
       return manual("Daftar file ganda atau kolom sudah berisi lampiran.");
@@ -251,7 +258,8 @@ export async function formPage(plan) {
       }
     }
     log("File diserahkan ke form. Menunggu nama lampiran di kolom.");
-    const deadline = Date.now() + 30000;
+    const waitSeconds = files.length > 5 ? 60 : 30;
+    const deadline = Date.now() + waitSeconds * 1000;
     let lastState = "";
     while (Date.now() < deadline) {
       await pause();
@@ -282,7 +290,8 @@ export async function formPage(plan) {
       if (state !== lastState) log(state + ".");
       lastState = state;
     }
-    return manual("Lampiran belum terkonfirmasi setelah 30 detik" + (lastState ? " · " + lastState : "") + ".");
+    return manual("Lampiran belum terkonfirmasi setelah " + waitSeconds + " detik" +
+      (lastState ? " · " + lastState : "") + ".");
   }
   assertPage();
   const reason = blocker(document);
