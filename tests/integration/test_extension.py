@@ -3,9 +3,10 @@
 import asyncio
 import json
 from pathlib import Path
+from shutil import copytree
 
 import pytest
-from playwright.async_api import Error, Page, Route, expect
+from playwright.async_api import Error, Page, Route, async_playwright, expect
 
 from proofkit.automation.browser import BrowserManager, TabRole
 
@@ -151,9 +152,58 @@ def test_panel_start_shows_validation_and_storage_failure(
         "grid",
         "tiktok_delayed_like",
         "tiktok_unknown_timeout",
+        "tiktok_retry_recovers",
+        "tiktok_retry_stop",
+        "tiktok_retry_close",
+        "tiktok_retry_changed",
+        "tiktok_retry_same_post",
+        "tiktok_retry_loading",
+        "tiktok_same_post_before_capture",
+        "tiktok_same_post_after_capture",
+        "tiktok_other_video_before_capture",
+        "tiktok_other_author_after_capture",
+        "tiktok_other_origin_after_capture",
+        "tiktok_reload_after_capture",
+        "tiktok_reload_recovers",
+        "tiktok_reload_timeout",
+        "tiktok_reload_stalled_read",
+        "tiktok_reload_again",
+        "tiktok_reload_wrong_url",
+        "tiktok_reload_pending_out_and_back",
+        "tiktok_reload_switch",
+        "tiktok_reload_removed",
+        "tiktok_reload_stop",
+        "tiktok_reload_permission",
+        "tiktok_reload_challenge",
+        "tiktok_reload_challenge_during_inspection",
+        "tiktok_reload_failed_capture",
+        "tiktok_new_document_after_capture",
+        "tiktok_closed_after_capture",
+        "tiktok_missing_id_stable_marker",
+        "tiktok_missing_id_changed_marker",
+        "tiktok_missing_id_lost_marker",
+        "tiktok_missing_id_and_marker",
+        "tiktok_id_lost_after_capture",
+        "tiktok_id_changed_stable_marker",
+        "tiktok_open_wrong_url",
+        "tiktok_inspector_wrong_url",
+        "tiktok_switched_after_capture",
+        "tiktok_retry_removed",
+        "tiktok_retry_no_permission",
+        "tiktok_retry_before_capture",
+        "tiktok_retry_after_capture",
+        "tiktok_capture_failed_with_outside_hit",
         "tiktok_context_timeout",
-        "tiktok_post_conflict_timeout",
-        "tiktok_no_local_linkage_timeout",
+        "tiktok_post_conflict_player_timeout",
+        "tiktok_post_conflict_metadata_timeout",
+        "tiktok_post_conflict_outside_timeout",
+        "tiktok_author_conflict_timeout",
+        "tiktok_mixed_author_timeout",
+        "tiktok_link_ancestor_conflict_timeout",
+        "tiktok_no_main_timeout",
+        "tiktok_no_primary_video_timeout",
+        "tiktok_no_post_container_timeout",
+        "tiktok_no_local_anchor_timeout",
         "tiktok_negative_then_manual_like",
         "tiktok_capture_failed",
         "tiktok_state_changed",
@@ -177,6 +227,8 @@ def test_panel_capture_requires_stable_visible_positive(tmp_path: Path, event: s
             await page.add_init_script("""window.chrome ??= {};
                 const activations = new Set();
                 const focuses = new Set();
+                const updates = new Set();
+                const removals = new Set();
                 window.resumeVisibility = () => {
                   window.targetHidden = false;
                   if (windowEvent === 'resume_on_focus') {
@@ -191,8 +243,50 @@ def test_panel_capture_requires_stable_visible_positive(tmp_path: Path, event: s
                   removeListener: listener => focuses.delete(listener),
                 } };
                 let socialUrl;
-                let observations = 0;
-                const label = windowEvent.startsWith('tiktok_') ? 'LIKE TIKTOK' :
+                let socialStatus = 'complete';
+                let pendingUrl;
+                window.startReload = () => {
+                  socialStatus = 'loading';
+                  changeTarget(socialUrl, { status: 'loading' });
+                };
+                window.completeReload = () => {
+                  documentId = 'reloaded-document';
+                  marker = 'reloaded-marker';
+                  socialStatus = 'complete';
+                  changeTarget(socialUrl, { status: 'complete' });
+                };
+                window.pendingTarget = url => {
+                  pendingUrl = url;
+                  for (const listener of updates) listener(3, {}, {
+                    url: socialUrl, pendingUrl, status: socialStatus, active: true, windowId: 1,
+                  });
+                };
+                window.switchTarget = () => {
+                  for (const tabId of [7, 3]) {
+                    for (const listener of activations) listener({ tabId, windowId: 1 });
+                  }
+                };
+                window.inspectedDocuments = [];
+                window.observations = 0;
+                window.tabReads = 0;
+                window.focuses = 0;
+                window.navigations = [];
+                window.dropPermission = false;
+                let documentId = windowEvent.startsWith('tiktok_missing_id_')
+                  ? undefined : 'social-document';
+                let marker = windowEvent === 'tiktok_missing_id_and_marker'
+                  ? null : 'isolated-marker';
+                let positiveChecks = 0;
+                window.changeTarget = (url, fields) => {
+                  socialUrl = url;
+                  if (fields) for (const listener of updates) listener(3, fields);
+                };
+                window.removeTarget = () => {
+                  for (const listener of removals) listener(3);
+                };
+                window.retryListeners = () => updates.size + removals.size;
+                const label = windowEvent === 'tiktok_retry_recovers' ? 'LIKE 3 VIDEO TIKTOK' :
+                   windowEvent.startsWith('tiktok_') ? 'LIKE TIKTOK' :
                   windowEvent === 'grid' ? 'LIKE 2 POSTINGAN IG @akun.satu' :
                   'FOLLOW IG @akun.satu';
                 window.capturedWindows = [];
@@ -204,29 +298,79 @@ def test_panel_capture_requires_stable_visible_positive(tmp_path: Path, event: s
                 chrome.tabs = {
                   getCurrent: async () => ({ id: 9, windowId: 1 }),
                   query: async () => [{ id: 2 }],
-                  get: async id => ({ status: 'complete', active: true, windowId: 1,
-                    url: id === 3 ? socialUrl : undefined }),
+                  get: async id => {
+                    tabReads++;
+                    if (id === 3 && window.stallTabRead) return new Promise(() => {});
+                    return { status: id === 3 ? socialStatus : 'complete',
+                      active: true, windowId: 1,
+                      url: id === 3 && !dropPermission ? socialUrl : undefined,
+                      pendingUrl: id === 3 ? pendingUrl : undefined };
+                  },
                   create: async () => ({ id: 3 }),
                   update: async (id, change) => {
-                    if (id === 3 && change.url) socialUrl = change.url;
+                    if (id === 3 && change.url) {
+                      socialUrl = change.url;
+                      navigations.push(socialUrl);
+                      if (windowEvent === 'tiktok_open_wrong_url') {
+                        socialUrl = socialUrl.replace('/123/', '/456/');
+                      }
+                    }
+                    if (id === 3 && change.active) window.focuses++;
                   },
                   onActivated: {
                     addListener: listener => activations.add(listener),
                     removeListener: listener => activations.delete(listener),
                   },
-                  onUpdated: { addListener() {}, removeListener() {} },
+                  onUpdated: {
+                    addListener: listener => updates.add(listener),
+                    removeListener: listener => updates.delete(listener),
+                  },
+                  onRemoved: {
+                    addListener: listener => removals.add(listener),
+                    removeListener: listener => removals.delete(listener),
+                  },
                   captureVisibleTab: async windowId => {
                     capturedWindows.push(windowId);
                     capturedUrls.push(socialUrl);
                     // The user opens another tab, then returns before the post-capture check.
-                    if (windowEvent === 'target_window' || windowEvent === 'other_window') {
+                    if (['target_window', 'other_window', 'tiktok_switched_after_capture']
+                        .includes(windowEvent)) {
                       for (const listener of activations) {
                         listener({ windowId: windowEvent === 'other_window' ? 2 : 1, tabId: 7 });
                       }
                     }
-                    if (windowEvent === 'tiktok_capture_failed') {
+                    if (['tiktok_retry_after_capture', 'tiktok_capture_failed_with_outside_hit']
+                        .includes(windowEvent) && capturedUrls.length === 1) {
+                      window.likeStatus = 'like-hit-outside-media';
+                    }
+                    if (windowEvent.startsWith('tiktok_capture_failed')) {
                       throw new Error('API detail: https://example.test/private-value');
                     }
+                    if (windowEvent === 'tiktok_same_post_after_capture') {
+                      changeTarget(socialUrl.slice(0, -1) + '?ref=fixture#after',
+                        { url: socialUrl.slice(0, -1) + '?ref=fixture#after' });
+                    }
+                    if (windowEvent === 'tiktok_other_author_after_capture') {
+                      changeTarget(socialUrl.replace('akun.satu', 'akun.dua'),
+                        { url: socialUrl.replace('akun.satu', 'akun.dua') });
+                    }
+                    if (windowEvent === 'tiktok_other_origin_after_capture') {
+                      changeTarget(socialUrl.replace('www.tiktok', 'tiktok'));
+                    }
+                    if (['tiktok_reload_after_capture', 'tiktok_reload_failed_capture']
+                        .includes(windowEvent)) startReload();
+                    if (windowEvent === 'tiktok_reload_failed_capture') throw new Error('fixture');
+                    if (['tiktok_new_document_after_capture', 'tiktok_id_changed_stable_marker']
+                        .includes(windowEvent)) {
+                      documentId = 'new-document';
+                      if (windowEvent === 'tiktok_new_document_after_capture') {
+                        marker = 'new-marker';
+                      }
+                    }
+                    if (windowEvent === 'tiktok_missing_id_changed_marker') marker = 'new-marker';
+                    if (windowEvent === 'tiktok_missing_id_lost_marker') marker = null;
+                    if (windowEvent === 'tiktok_id_lost_after_capture') documentId = undefined;
+                    if (windowEvent === 'tiktok_closed_after_capture') removeTarget();
                     if (windowEvent === 'tiktok_state_changed') window.likeStatus = 'like-multiple';
                     return 'data:image/png;base64,';
                   },
@@ -241,7 +385,33 @@ def test_panel_capture_requires_stable_visible_positive(tmp_path: Path, event: s
                       'https://www.instagram.com/p/pinned/', 'https://www.instagram.com/p/second/',
                     ] }];
                     observations++;
-                    if (windowEvent.startsWith('tiktok_')) return [{ result: window.likeStatus }];
+                    if (windowEvent.startsWith('tiktok_')) {
+                      if (window.likeStatus === 'positive') positiveChecks++;
+                      if (positiveChecks === 2 &&
+                          windowEvent === 'tiktok_same_post_before_capture') {
+                        const next = socialUrl + '?ref=fixture#before';
+                        changeTarget(next, { url: next });
+                      }
+                      if (positiveChecks === 2 &&
+                          windowEvent === 'tiktok_other_video_before_capture') {
+                        const next = socialUrl.replace('/123/', '/456/');
+                        changeTarget(next, { url: next });
+                      }
+                      inspectedDocuments.push([documentId, window.likeStatus]);
+                      if (windowEvent === 'tiktok_reload_challenge_during_inspection') {
+                        startReload();
+                      }
+                      let observation = window.likeStatus;
+                      if (windowEvent === 'tiktok_retry_recovers' && !socialUrl.includes('/123/')) {
+                        observation = 'positive';
+                      }
+                      if (windowEvent === 'tiktok_retry_before_capture' && observations === 2) {
+                        observation = 'like-hit-outside-media';
+                      }
+                      if (windowEvent === 'tiktok_inspector_wrong_url') observation = 'changed';
+                      if (args[7] !== true) throw new Error('Missing document marker option');
+                      return [{ result: { observation, marker }, documentId }];
+                    }
                     const hidden = window.targetHidden ||
                       (windowEvent === 'hidden' && observations === 1) ||
                       (windowEvent === 'hidden_at_capture' && [3, 4].includes(observations));
@@ -257,15 +427,47 @@ def test_panel_capture_requires_stable_visible_positive(tmp_path: Path, event: s
             await page.goto(base + "panel.html#1")
             await expect(page.locator("#title")).to_have_text("Fixture")
             if tiktok:
-                await page.locator("#target-0").fill("https://www.tiktok.com/@akun.satu/video/123/")
+                url = "https://www.tiktok.com/@akun.satu/video/123/"
+                urls = [url.replace("/123/", "/111/"), url, url.replace("/123/", "/222/")]
+                await page.locator("#target-0").fill(
+                    "\n".join(urls) if event == "tiktok_retry_recovers" else url
+                )
                 await page.evaluate(
                     "status => { window.likeStatus = status; }",
                     {
                         "tiktok_negative_then_manual_like": "negative",
+                        "tiktok_reload_challenge_during_inspection": "challenge",
+                        "tiktok_retry_recovers": "like-hit-outside-media",
+                        "tiktok_retry_before_capture": "positive",
+                        "tiktok_retry_after_capture": "positive",
                         "tiktok_unknown_timeout": "like-state-unknown",
                         "tiktok_context_timeout": "like-context",
-                        "tiktok_post_conflict_timeout": "like-post-conflict",
-                        "tiktok_no_local_linkage_timeout": "like-no-local-linkage",
+                        "tiktok_post_conflict_player_timeout": "like-post-conflict-player",
+                        "tiktok_post_conflict_metadata_timeout": "like-post-conflict-metadata",
+                        "tiktok_post_conflict_outside_timeout": {
+                            "status": "like-post-conflict-outside",
+                            "diagnostic": {
+                                "branch": "no-eligible-anchor",
+                                "primaryVisible": True,
+                                "nativeToggle": "fixture-account",
+                                "url": url,
+                                "localVideos": "one",
+                                "localIdentityMatch": True,
+                                "wrapperExpectedSiblings": False,
+                                "spacedWrapper": True,
+                                "spacedMetadataBranch": False,
+                                "branchHasPointerTransparentVideo": True,
+                                "browserVisibilitySupported": True,
+                                "browserVisibility": "unverified",
+                            },
+                        },
+                        "tiktok_author_conflict_timeout": "like-author-conflict",
+                        "tiktok_mixed_author_timeout": "like-author-conflict-with-target",
+                        "tiktok_link_ancestor_conflict_timeout": "like-link-ancestor-conflict",
+                        "tiktok_no_main_timeout": "like-no-main",
+                        "tiktok_no_primary_video_timeout": "like-no-primary-video",
+                        "tiktok_no_post_container_timeout": "like-no-post-container",
+                        "tiktok_no_local_anchor_timeout": "like-no-local-anchor",
                     }.get(event, "like-not-found"),
                 )
             elif event == "grid":
@@ -286,7 +488,230 @@ def test_panel_capture_requires_stable_visible_positive(tmp_path: Path, event: s
             if tiktok:
                 progress = page.locator("#progress")
                 status = page.locator("#status")
-                await expect(status).to_contain_text("Memeriksa tab target")
+                if event != "tiktok_open_wrong_url":
+                    await expect(status).to_contain_text("Memeriksa tab target")
+                recheck = page.get_by_role("button", name="Periksa lagi")
+                if event.startswith("tiktok_reload_") and event not in {
+                    "tiktok_reload_after_capture",
+                    "tiktok_reload_failed_capture",
+                }:
+                    if event == "tiktok_reload_challenge_during_inspection":
+                        await expect(progress).to_contain_text("Login atau verifikasi terdeteksi")
+                        assert await page.evaluate("[capturedUrls, savedFrames, observations]") == [
+                            [],
+                            0,
+                            1,
+                        ]
+                        return
+                    await page.evaluate("window.likeStatus = 'positive'")
+                    await page.clock.run_for(260)
+                    assert (await page.evaluate("inspectedDocuments"))[-1:] == [
+                        ["social-document", "positive"]
+                    ]
+                    await page.evaluate("startReload()")
+                    await page.clock.run_for(600)
+                    await expect(progress).to_contain_text("Tab TikTok memuat ulang")
+                    before = await page.evaluate("observations")
+                    await page.clock.run_for(900)
+                    assert await page.evaluate("[capturedUrls, savedFrames, observations]") == [
+                        [],
+                        0,
+                        before,
+                    ]
+                    wrong = url.replace("/123/", "/456/")
+                    if event == "tiktok_reload_wrong_url":
+                        await page.evaluate("url => changeTarget(url, {url})", wrong)
+                    elif event == "tiktok_reload_pending_out_and_back":
+                        await page.evaluate(
+                            "url => { pendingTarget(url); pendingTarget(); }", wrong
+                        )
+                    elif event == "tiktok_reload_switch":
+                        await page.evaluate("switchTarget()")
+                    elif event == "tiktok_reload_removed":
+                        await page.evaluate("removeTarget()")
+                    elif event == "tiktok_reload_stop":
+                        await page.locator("#stop").dispatch_event("click")
+                    elif event == "tiktok_reload_permission":
+                        await page.evaluate("window.dropPermission = true")
+                    elif event in {"tiktok_reload_timeout", "tiktok_reload_stalled_read"}:
+                        if event == "tiktok_reload_stalled_read":
+                            await page.evaluate("window.stallTabRead = true")
+                        await page.clock.run_for(15000)
+                    else:
+                        state = {
+                            "tiktok_reload_recovers": "negative",
+                            "tiktok_reload_again": "positive",
+                            "tiktok_reload_challenge": "challenge",
+                        }[event]
+                        await page.evaluate(
+                            "state => { likeStatus = state; completeReload(); }", state
+                        )
+                        await page.clock.run_for(200)
+                        if event == "tiktok_reload_again":
+                            await page.evaluate("startReload()")
+                        if event == "tiktok_reload_recovers":
+                            await expect(progress).to_contain_text("Memeriksa ulang Like")
+                            await page.clock.run_for(1100)
+                            history = await page.evaluate("inspectedDocuments")
+                            assert history[before:] and all(
+                                entry == ["reloaded-document", "negative"]
+                                for entry in history[before:]
+                            )
+                            assert await page.evaluate("[capturedUrls, savedFrames]") == [[], 0]
+                            await page.evaluate("window.likeStatus = 'positive'")
+
+                    await page.clock.run_for(1800)
+                    assert await page.evaluate("[focuses, navigations]") == [0, [url]]
+                    if event == "tiktok_reload_recovers":
+                        await expect(progress).to_contain_text("Pengambilan selesai")
+                        assert await page.evaluate("[capturedUrls, savedFrames]") == [[url], 1]
+                        assert (
+                            await page.evaluate("inspectedDocuments.slice(-3)")
+                            == [["reloaded-document", "positive"]] * 3
+                        )
+                    else:
+                        diagnostic = {
+                            "tiktok_reload_again": "Tab target mulai memuat",
+                            "tiktok_reload_timeout": "Tab target mulai memuat",
+                            "tiktok_reload_stalled_read": "Tab target mulai memuat",
+                            "tiktok_reload_wrong_url": "Alamat halaman tidak cocok",
+                            "tiktok_reload_pending_out_and_back": "Alamat halaman tidak cocok",
+                            "tiktok_reload_switch": "Tab target berganti",
+                            "tiktok_reload_removed": "Tab target ditutup",
+                            "tiktok_reload_stop": "Proses dihentikan",
+                            "tiktok_reload_permission": "Alamat tab target tidak tersedia",
+                            "tiktok_reload_challenge": "Login atau verifikasi terdeteksi",
+                        }[event]
+                        await expect(progress).to_contain_text(diagnostic)
+                        assert await page.evaluate("[capturedUrls, savedFrames]") == [[], 0]
+                        if event not in {"tiktok_reload_again", "tiktok_reload_challenge"}:
+                            assert await page.evaluate("observations") == before
+                        await page.evaluate("removeTarget()")
+                    await expect(page.locator("#stop")).to_be_hidden()
+                    assert await page.evaluate("[listenerCount(), retryListeners()]") == [0, 0]
+                    return
+
+                if event.startswith("tiktok_retry_"):
+                    await page.clock.run_for(18000)
+                    await expect(recheck).to_be_visible()
+                    await expect(page.locator("#stop")).to_be_visible()
+                    if event in {
+                        "tiktok_retry_recovers",
+                        "tiktok_retry_before_capture",
+                        "tiktok_retry_after_capture",
+                    }:
+                        await expect(progress).to_contain_text("mengenai elemen media")
+                    if event == "tiktok_retry_after_capture":
+                        await expect(progress).to_contain_text("Gambar dibuang")
+                    captures = (
+                        urls[:1]
+                        if event == "tiktok_retry_recovers"
+                        else [url]
+                        if event == "tiktok_retry_after_capture"
+                        else []
+                    )
+                    saved = int(event == "tiktok_retry_recovers")
+                    await expect(page.locator("#fields img")).to_have_count(saved)
+                    await expect(page.locator("#start")).to_be_disabled()
+                    before = await page.evaluate("[observations, tabReads, navigations]")
+                    await page.evaluate("window.likeStatus = 'positive'")
+                    await page.clock.run_for(180000)
+                    assert await page.evaluate("[observations, tabReads, navigations]") == before
+                    assert await page.evaluate("capturedUrls") == captures
+                    assert await page.evaluate("savedFrames") == saved
+                    if event == "tiktok_retry_stop":
+                        await page.locator("#stop").dispatch_event("click")
+                    elif event == "tiktok_retry_close":
+                        await page.evaluate("dispatchEvent(new Event('pagehide'))")
+                    elif event == "tiktok_retry_removed":
+                        await page.evaluate("removeTarget()")
+                    else:
+                        if event == "tiktok_retry_changed":
+                            await page.evaluate(
+                                "url => changeTarget(url)", url.replace("/123/", "/456/")
+                            )
+                        if event == "tiktok_retry_same_post":
+                            next_url = url.removesuffix("/") + "?ref=fixture#retry"
+                            await page.evaluate("url => changeTarget(url, {url})", next_url)
+                        if event == "tiktok_retry_loading":
+                            await page.evaluate(
+                                "url => changeTarget(url, {status: 'loading'})", url
+                            )
+                        if event == "tiktok_retry_no_permission":
+                            await page.evaluate("window.dropPermission = true")
+                        if event != "tiktok_retry_loading":
+                            await recheck.dispatch_event("click")
+                    await page.clock.run_for(2500)
+                    await expect(recheck).to_be_hidden()
+                    await expect(page.locator("#stop")).to_be_hidden()
+                    if event in {
+                        "tiktok_retry_changed",
+                        "tiktok_retry_loading",
+                        "tiktok_retry_no_permission",
+                        "tiktok_retry_removed",
+                    }:
+                        await expect(page.locator("#copy-tiktok-diagnosis")).to_be_visible()
+                        await page.evaluate("removeTarget()")
+                    assert await page.evaluate("retryListeners()") == 0
+                    if event in {
+                        "tiktok_retry_recovers",
+                        "tiktok_retry_before_capture",
+                        "tiktok_retry_after_capture",
+                        "tiktok_retry_same_post",
+                    }:
+                        await expect(progress).to_contain_text("Pengambilan selesai")
+                        assert await page.evaluate("focuses") == 1
+                        assert await page.evaluate("capturedUrls") == (
+                            urls
+                            if saved
+                            else [*captures, next_url if event == "tiktok_retry_same_post" else url]
+                        )
+                        assert await page.evaluate("navigations") == (urls if saved else [url])
+                        assert await page.evaluate("savedFrames") == (3 if saved else 1)
+                    else:
+                        diagnostic = {
+                            "tiktok_retry_stop": "Proses dihentikan",
+                            "tiktok_retry_close": "Proses dihentikan",
+                            "tiktok_retry_removed": "Tab target ditutup",
+                            "tiktok_retry_loading": "Tab target mulai memuat",
+                            "tiktok_retry_changed": "Alamat halaman tidak cocok",
+                            "tiktok_retry_no_permission": "Alamat tab target tidak tersedia",
+                        }[event]
+                        await expect(progress).to_contain_text(diagnostic)
+                        assert await page.evaluate("observations") == before[0]
+                        assert await page.evaluate("[focuses, capturedUrls, savedFrames]") == [
+                            0,
+                            [],
+                            0,
+                        ]
+                        assert await page.evaluate("navigations") == [url]
+                    return
+
+                if event in {
+                    "tiktok_open_wrong_url",
+                    "tiktok_inspector_wrong_url",
+                    "tiktok_missing_id_and_marker",
+                }:
+                    await page.clock.run_for(1500)
+                    missing_identity = event == "tiktok_missing_id_and_marker"
+                    await expect(progress).to_contain_text(
+                        "Identitas dokumen TikTok tidak dapat dipastikan"
+                        if missing_identity
+                        else "Alamat halaman tidak cocok"
+                    )
+                    await page.evaluate(
+                        """() => Object.defineProperty(navigator, "clipboard", {
+                          value: { writeText: async () => { throw new Error("fixture"); } }
+                        })"""
+                    )
+                    await page.locator("#copy-tiktok-diagnosis").click()
+                    await expect(page.locator("#tiktok-diagnosis-text")).to_have_value(
+                        "ProofKit test · TikTok\nbranch="
+                        + ("document-unverified" if missing_identity else "url-mismatch")
+                    )
+                    assert await page.evaluate("[capturedUrls, savedFrames]") == [[], 0]
+                    return
+
                 if event == "tiktok_negative_then_manual_like":
                     await page.clock.run_for(16000)
                     await expect(page.locator("#stop")).to_be_visible()
@@ -310,20 +735,95 @@ def test_panel_capture_requires_stable_visible_positive(tmp_path: Path, event: s
                             "Tombol Like TikTok berada di area sekunder "
                             "atau konteks pemutarnya ambigu."
                         ),
-                        "tiktok_post_conflict_timeout": (
-                            "Ada tautan postingan TikTok yang bertentangan dengan target."
+                        "tiktok_post_conflict_player_timeout": (
+                            "Ada tautan ke postingan TikTok lain di dalam pemutar."
                         ),
-                        "tiktok_no_local_linkage_timeout": (
-                            "Kaitan tombol Like TikTok dengan pemutar "
-                            "dan postingan target belum terverifikasi."
+                        "tiktok_post_conflict_metadata_timeout": (
+                            "Ada tautan ke postingan TikTok lain di metadata postingan."
+                        ),
+                        "tiktok_post_conflict_outside_timeout": (
+                            "Ada tautan ke postingan TikTok lain di luar area postingan yang "
+                            "dapat dikaitkan dengan pemutar. "
+                            "Tautan itu tidak dikenali sebagai bagian panel terpisah."
+                        ),
+                        "tiktok_author_conflict_timeout": (
+                            "Ada tautan ke profil TikTok lain di area pemutar atau postingan."
+                        ),
+                        "tiktok_mixed_author_timeout": (
+                            "Ada tautan ke profil TikTok lain di area pemutar atau postingan, "
+                            "meski tautan ke penulis atau postingan target juga "
+                            "ditemukan di area itu."
+                        ),
+                        "tiktok_link_ancestor_conflict_timeout": (
+                            "Tombol Like TikTok berada di dalam tautan yang berbeda dari target."
+                        ),
+                        "tiktok_no_main_timeout": (
+                            "Area utama untuk tombol Like TikTok tidak ditemukan."
+                        ),
+                        "tiktok_no_primary_video_timeout": (
+                            "Video utama TikTok tidak terlihat di tab target."
+                        ),
+                        "tiktok_no_post_container_timeout": (
+                            "Video dan tombol Like TikTok tidak bisa "
+                            "dikaitkan dalam satu postingan."
+                        ),
+                        "tiktok_no_local_anchor_timeout": (
+                            "Tautan ke postingan atau penulis target belum terverifikasi "
+                            "di area pemutar TikTok."
                         ),
                     }[event]
                     await expect(progress).to_have_text(diagnostic + " Gunakan bukti manual.")
                     await expect(page.locator("#fields")).to_contain_text(diagnostic)
                     await expect(page.locator("#stop")).to_be_hidden()
+                    await expect(recheck).to_be_hidden()
                     assert await page.evaluate("capturedUrls") == []
                     assert await page.evaluate("savedFrames") == 0
                     await expect(page.locator("#fields img")).to_have_count(0)
+                    copy = page.get_by_role("button", name="Salin diagnosis TikTok")
+                    if event == "tiktok_post_conflict_outside_timeout":
+                        report = (
+                            "ProofKit test · like-post-conflict-outside\n"
+                            "branch=no-eligible-anchor\n"
+                            "primaryVisible=true\n"
+                            "localIdentityMatch=true\n"
+                            "wrapperExpectedSiblings=false\n"
+                            "spacedWrapper=true\n"
+                            "spacedMetadataBranch=false\n"
+                            "branchHasPointerTransparentVideo=true\n"
+                            "browserVisibilitySupported=true\n"
+                            "localVideos=one\n"
+                            "browserVisibility=unverified"
+                        )
+                        await expect(copy).to_be_visible()
+                        await page.evaluate("""() => {
+                          Object.defineProperty(navigator, 'clipboard', { value: {
+                            writeText: async text => { window.copied = text; }
+                          }, configurable: true });
+                        }""")
+                        observations = await page.evaluate("observations")
+                        await copy.click()
+                        assert await page.evaluate("copied") == report
+                        await page.evaluate("""() => {
+                          navigator.clipboard.writeText = async () => {
+                            throw new Error('blocked');
+                          };
+                        }""")
+                        await page.locator("#copy-tiktok-diagnosis").click()
+                        output = page.get_by_role("textbox", name="Diagnosis TikTok")
+                        await expect(output).to_have_value(report)
+                        assert (
+                            await output.evaluate(
+                                "el => el.value.slice(el.selectionStart, el.selectionEnd)"
+                            )
+                            == report
+                        )
+                        assert await page.evaluate("observations") == observations
+                        assert await page.evaluate("[capturedUrls, savedFrames]") == [[], 0]
+                        await page.locator("#target-0").fill(url.replace("/123/", "/456/"))
+                        await expect(page.locator("#tiktok-diagnosis")).to_be_hidden()
+                        await expect(page.locator("#tiktok-diagnosis-text")).to_have_value("")
+                    else:
+                        await expect(copy).to_be_hidden()
                     return
 
                 if event == "tiktok_delayed_like":
@@ -338,14 +838,40 @@ def test_panel_capture_requires_stable_visible_positive(tmp_path: Path, event: s
 
                 await page.evaluate("window.likeStatus = 'positive'")
                 await page.clock.run_for(1500)
+                if event == "tiktok_other_video_before_capture":
+                    await expect(progress).to_contain_text("Alamat halaman tidak cocok")
+                    assert await page.evaluate("[capturedUrls, savedFrames]") == [[], 0]
+                    return
                 assert await page.evaluate("capturedUrls") == [
-                    "https://www.tiktok.com/@akun.satu/video/123/"
+                    url
+                    + ("?ref=fixture#before" if event == "tiktok_same_post_before_capture" else "")
                 ]
+                discarded_causes = {
+                    "tiktok_other_author_after_capture": "Alamat halaman tidak cocok",
+                    "tiktok_other_origin_after_capture": "Alamat halaman tidak cocok",
+                    "tiktok_reload_after_capture": "Tab target mulai memuat",
+                    "tiktok_reload_failed_capture": "Tab target mulai memuat",
+                    "tiktok_new_document_after_capture": "Dokumen TikTok berganti",
+                    "tiktok_closed_after_capture": "Tab target ditutup",
+                    "tiktok_switched_after_capture": "Tab target berganti",
+                    "tiktok_missing_id_changed_marker": "Dokumen TikTok berganti",
+                    "tiktok_missing_id_lost_marker": "Identitas dokumen TikTok tidak dapat",
+                    "tiktok_id_changed_stable_marker": "Dokumen TikTok berganti",
+                }
+                if event in discarded_causes:
+                    await expect(progress).to_contain_text(discarded_causes[event])
+                    if event != "tiktok_reload_failed_capture":
+                        await expect(progress).to_contain_text("Gambar dibuang")
+                    await page.clock.run_for(16000)
+                    assert await page.evaluate("capturedUrls.length") == 1
+                    assert await page.evaluate("savedFrames") == 0
+                    await expect(page.locator("#fields img")).to_have_count(0)
+                    return
 
-            if event in {"tiktok_capture_failed", "tiktok_state_changed"}:
+            if event.startswith("tiktok_capture_failed") or event == "tiktok_state_changed":
                 diagnostic = (
                     "Brave gagal mengambil screenshot."
-                    if event == "tiktok_capture_failed"
+                    if event.startswith("tiktok_capture_failed")
                     else "Ada lebih dari satu tombol Like TikTok yang terlihat. Gambar dibuang."
                 )
                 await expect(page.locator("#progress")).to_have_text(
@@ -354,6 +880,7 @@ def test_panel_capture_requires_stable_visible_positive(tmp_path: Path, event: s
                 await expect(page.locator("#fields")).to_contain_text(diagnostic)
                 assert await page.evaluate("savedFrames") == 0
                 await expect(page.locator("#fields img")).to_have_count(0)
+                await expect(page.locator("#recheck")).to_be_hidden()
                 return
 
             if resume:
@@ -952,7 +1479,7 @@ def test_tiktok_like_controls_and_diagnostics(tmp_path: Path) -> None:
                 ("<section inert>" + positive + "</section>", "like-inaccessible"),
                 (
                     positive + '<div style="position:fixed;inset:0"></div>',
-                    "like-hit-blocked",
+                    "like-hit-outside-layout",
                 ),
                 (positive * 2, "like-multiple"),
                 (positive + "<button data-e2e=like-icon>♥</button>", "like-multiple"),
@@ -985,8 +1512,10 @@ def test_tiktok_like_controls_and_diagnostics(tmp_path: Path) -> None:
                 ("<aside>" + positive + "</aside>", "like-context"),
                 (
                     '<article><a href="/@other/video/456">Video</a>' + positive + "</article>",
-                    "like-post-conflict",
+                    "like-post-conflict-outside",
                 ),
+                (f'<a href="/@other/video/456">{positive}</a>', "like-link-ancestor-conflict"),
+                (f'<a href="https://other.test/">{positive}</a>', "like-link-ancestor-conflict"),
                 (positive + "<input type=password>", "challenge"),
                 (positive + "<dialog open>Dialog</dialog>", "blocked"),
             ]
@@ -1004,12 +1533,21 @@ def test_tiktok_like_controls_and_diagnostics(tmp_path: Path) -> None:
                 ),
                 ("<aside>" + legacy + "</aside>", "like-context"),
                 (legacy * 2, "like-multiple"),
-                (positive, "like-no-local-linkage"),
+                (positive, "like-no-primary-video"),
             ]:
                 await page.evaluate("html => document.body.innerHTML = html", markup)
                 assert await page.evaluate("task => adapter(task, false)", task) == expected, markup
 
             await page.evaluate("html => document.body.innerHTML = html", legacy)
+            loaded_url = page.url
+            await page.evaluate("history.replaceState({}, '', '?changed#same')")
+            assert await page.evaluate("task => adapter(task, false)", task) == "positive"
+            assert (
+                await page.evaluate(
+                    "([task, url]) => adapter(task, false, 1, false, url)", [task, loaded_url]
+                )
+                == "positive"
+            )
             await page.evaluate("history.replaceState({}, '', '/@contoh.akun/video/456')")
             assert await page.evaluate("task => adapter(task, false)", task) == "changed"
             assert await page.evaluate("[window.clicks, scrollY]") == [0, 0]
@@ -1026,6 +1564,15 @@ def test_tiktok_like_hit_tests_the_clipped_heart_area(tmp_path: Path) -> None:
             'pointer-events:none" aria-hidden="true"><path '
             'd="M12 21L3 12C-3 4 7 -1 12 6C17 -1 27 4 21 12Z"/></svg>'
         )
+        # The unpainted rect sets the nested SVG bounds around the small, painted heart.
+        sparse_heart = (
+            '<svg width="24" height="24" style="position:absolute;left:8px;top:8px;'
+            'pointer-events:none;overflow:visible" aria-hidden="true">'
+            '<svg data-e2e="like-icon" width="24" height="24" style="pointer-events:auto">'
+            '<path transform="translate(4 4) scale(.25)" '
+            'd="M12 21L3 12C-3 4 7 -1 12 6C17 -1 27 4 21 12Z"/>'
+            '<rect width="24" height="24" fill="none"/></svg></svg>'
+        )
         count = '<span style="position:absolute;right:8px;top:12px">10</span>'
         button = (
             '<button aria-pressed="true" style="position:absolute;top:0;left:0;'
@@ -1041,18 +1588,51 @@ def test_tiktok_like_hit_tests_the_clipped_heart_area(tmp_path: Path) -> None:
             '<div style="position:absolute;top:0;left:0;width:36px;height:40px;'
             'background:black"></div>'
         )
+        count_cover = '<span style="position:absolute;inset:0 124px 0 0">10</span>'
         clipped = '<div style="position:relative;overflow:hidden;width:12px;height:40px">'
         cases = [
             (button.format(marker="", content=marked_heart + count) + center_cover, "positive"),
             (button.format(marker=marker, content=heart + count) + center_cover, "positive"),
-            (button.format(marker=marker, content=heart + count) + heart_cover, "like-hit-blocked"),
             (
-                button.format(marker="", content=marked_heart + count) + heart_cover,
-                "like-hit-blocked",
+                button.format(marker=marker, content=heart + count) + heart_cover,
+                "like-hit-outside-layout",
             ),
             (
-                button.format(marker=marker, content=heart + heart_cover + count),
-                "like-hit-blocked",
+                button.format(marker="", content=marked_heart + count) + heart_cover,
+                "like-hit-outside-layout",
+            ),
+            (
+                button.format(marker="", content=sparse_heart + heart_cover + count),
+                "like-hit-other-child",
+            ),
+            (
+                button.format(marker="", content=sparse_heart + count_cover),
+                "like-hit-other-child",
+            ),
+            (
+                button.format(marker="", content=sparse_heart + count)
+                + heart_cover.replace("<div", "<button").replace("</div>", "</button>"),
+                "like-hit-outside-control",
+            ),
+            (
+                button.format(marker="", content=marked_heart + count)
+                + heart_cover.replace("<div", "<video").replace("</div>", "</video>"),
+                "like-hit-outside-media",
+            ),
+            (
+                button.format(marker="", content=marked_heart + count)
+                + heart_cover
+                + heart_cover.replace("<div", "<button")
+                .replace("</div>", "</button>")
+                .replace("width:36px", "width:20px"),
+                "like-hit-outside-mixed",
+            ),
+            (
+                '<aside style="position:relative;height:50px">'
+                + button.format(marker="", content=marked_heart + count)
+                + heart_cover
+                + "</aside>",
+                "like-context",
             ),
             (
                 button.format(
@@ -1082,6 +1662,27 @@ def test_tiktok_like_hit_tests_the_clipped_heart_area(tmp_path: Path) -> None:
             await serve(browser.context, {url: html})
             page = await browser.goto(TabRole.SOCIAL, url)
             await load_adapter(page, "targets.js", "inspectSocial")
+            for content in [
+                sparse_heart,
+                '<span style="position:absolute;inset:0">' + sparse_heart + "</span>",
+            ]:
+                markup = button.format(marker="", content=content + count)
+                await page.locator("main").evaluate("(node, html) => node.innerHTML = html", markup)
+                assert await page.locator("[data-e2e=like-icon]").evaluate(
+                    """node => {
+                        const {left, right, top, bottom} = node.getBoundingClientRect();
+                        const owner = node.closest('span, button');
+                        const xs = [(left + right) / 2, left + 2, right - 2];
+                        const ys = [(top + bottom) / 2, top + 2, bottom - 2];
+                        const painted = document.elementFromPoint(left + 7, top + 7);
+                        const hitsOwner = (x, y) => document.elementFromPoint(x, y) === owner;
+                        return getComputedStyle(node).pointerEvents === 'auto'
+                            && painted === node.firstElementChild
+                            && xs.every(x => ys.every(y => hitsOwner(x, y)));
+                    }"""
+                )
+                assert await page.evaluate("task => adapter(task, false)", task) == "positive"
+
             for markup, expected in cases:
                 await page.locator("main").evaluate("(node, html) => node.innerHTML = html", markup)
                 assert await page.evaluate("task => adapter(task, false)", task) == expected, markup
@@ -1118,7 +1719,94 @@ def test_tiktok_like_attributes_the_main_video_separately_from_sidebar(tmp_path:
         def tabbed_sidebar(tablist: str, content: str) -> str:
             return f'<div>{tablist}<div role="tabpanel">{content}</div></div>'
 
+        def post(metadata: str, action: str = button, media: str = video) -> str:
+            return f"<article>{player('', action, media)}<header>{metadata}</header></article>"
+
         cases = [
+            ("single video without links", player("", button), "positive"),
+            ("single video in an article without links", post(""), "positive"),
+            ("same entry author metadata", layout(post(author), sidebar), "positive"),
+            ("same entry permalink metadata", layout(post(target), sidebar), "positive"),
+            (
+                "same entry with unpressed Like",
+                layout(post(author, button.replace("=true", "=false")), sidebar),
+                "negative",
+            ),
+            (
+                "same entry without a verified Like state",
+                layout(post(author, button.replace("=true", "=mixed")), sidebar),
+                "like-state-unknown",
+            ),
+            (
+                "same entry with hidden icon",
+                layout(post(author, button.replace("<span", "<span hidden")), sidebar),
+                "like-not-visible",
+            ),
+            (
+                "same list entry metadata",
+                "<ul><li>" + player("", button) + f"<header>{author}</header></li></ul>",
+                "positive",
+            ),
+            (
+                "unbounded sibling metadata",
+                layout(player("", button) + f"<header>{author}</header>", sidebar),
+                "like-no-local-anchor",
+            ),
+            (
+                "whole collection as shared wrapper",
+                f'<div role="feed">{video}{button}{author}</div>',
+                "like-no-post-container",
+            ),
+            (
+                "same author only in the sidebar",
+                layout(post(""), sidebar + f"<aside>{author}</aside>"),
+                "like-no-local-anchor",
+            ),
+            (
+                "same permalink only in a sibling entry",
+                layout(post("") + f"<article>{target}</article>", sidebar),
+                "like-no-local-anchor",
+            ),
+            (
+                "same author only in a sibling list item",
+                "<ul><li>" + player("", button) + f"</li><li>{author}</li></ul>",
+                "like-no-local-anchor",
+            ),
+            (
+                "nested duplicate entry",
+                layout(post(author + f"<article>{target}</article>"), sidebar),
+                "like-no-post-container",
+            ),
+            (
+                "secondary panel inside the proposed entry",
+                layout(post(author + "<aside>Secondary panel</aside>"), sidebar),
+                "like-no-post-container",
+            ),
+            (
+                "different author linked in same metadata",
+                layout(post(author + '<a href="/@other">Penulis lain</a>'), sidebar),
+                "like-author-conflict-with-target",
+            ),
+            (
+                "different post by same author linked in same metadata",
+                layout(post(target + target.replace("/123", "/456")), sidebar),
+                "like-post-conflict-metadata",
+            ),
+            (
+                "foreign permalink in same entry",
+                layout(post(target.replace('href="/', 'href="https://other.test/')), sidebar),
+                "like-no-local-anchor",
+            ),
+            (
+                "same entry with no rendered video",
+                layout(post(author, media="<video hidden></video>"), sidebar),
+                "like-no-primary-video",
+            ),
+            (
+                "same entry with two visible videos",
+                layout(post(author, media=video * 2), sidebar),
+                "like-context",
+            ),
             (
                 "sibling tabbed sidebar",
                 layout(player(target, button), tabbed_sidebar(tabs, other)),
@@ -1135,7 +1823,7 @@ def test_tiktok_like_attributes_the_main_video_separately_from_sidebar(tmp_path:
                     player(target, button),
                     tabbed_sidebar(tabs.replace("You may like", "You may like these"), other),
                 ),
-                "like-post-conflict",
+                "positive",
             ),
             (
                 "hidden tab label",
@@ -1143,17 +1831,17 @@ def test_tiktok_like_attributes_the_main_video_separately_from_sidebar(tmp_path:
                     player(target, button),
                     tabbed_sidebar(tabs.replace('role="tab">You', 'role="tab" hidden>You'), other),
                 ),
-                "like-post-conflict",
+                "positive",
             ),
             (
                 "tabs nested away from the panel boundary",
                 layout(player(target, button), tabbed_sidebar(f"<div>{tabs}</div>", other)),
-                "like-post-conflict",
+                "positive",
             ),
             (
                 "tabs inside shared player",
                 layout(player(target, button + tabbed_sidebar(tabs, other)), ""),
-                "like-post-conflict",
+                "like-post-conflict-player",
             ),
             ("main with sidebar", layout(player(target, button), sidebar), "positive"),
             (
@@ -1164,7 +1852,7 @@ def test_tiktok_like_attributes_the_main_video_separately_from_sidebar(tmp_path:
             (
                 "conflict inside player under a secondary label",
                 layout(player(target + f'<aside aria-label="Related">{other}</aside>', button), ""),
-                "like-post-conflict",
+                "like-post-conflict-player",
             ),
             (
                 "single player in feed",
@@ -1181,7 +1869,7 @@ def test_tiktok_like_attributes_the_main_video_separately_from_sidebar(tmp_path:
             (
                 "wrong local post",
                 layout(player(target + other, button), sidebar),
-                "like-post-conflict",
+                "like-post-conflict-player",
             ),
             (
                 "mixed players",
@@ -1196,13 +1884,42 @@ def test_tiktok_like_attributes_the_main_video_separately_from_sidebar(tmp_path:
             (
                 "unlabelled sibling",
                 layout(player(target, button), f"<section>{other}</section>"),
-                "like-post-conflict",
+                "positive",
             ),
-            ("no local identity", layout(player("", button), sidebar), "like-no-local-linkage"),
+            (
+                "CSS-hidden link in an unlabelled sibling",
+                layout(player(target, button), f'<section style="display:none">{other}</section>'),
+                "positive",
+            ),
+            (
+                "unlabelled sibling without local identity",
+                layout(player("", button), f"<section>{target}{other}</section>"),
+                "like-post-conflict-outside",
+            ),
+            (
+                "unlabelled sibling with verified post entry metadata",
+                layout(post(author), f"<div>{other}</div>"),
+                "positive",
+            ),
+            (
+                "unlabelled sibling with two video nodes in the post entry",
+                layout(post(author + "<video hidden></video>"), f"<div>{other}</div>"),
+                "like-post-conflict-outside",
+            ),
+            (
+                "earlier external conflict cannot hide a hidden link in the exact post entry",
+                layout(
+                    f"<div>{other}</div>"
+                    + post(target + other.replace("<a ", '<a style="display:none" ')),
+                    "",
+                ),
+                "like-post-conflict-metadata",
+            ),
+            ("no local identity", layout(player("", button), sidebar), "like-no-local-anchor"),
             (
                 "hidden media",
                 layout(player(target, button, "<video hidden></video>"), sidebar),
-                "like-no-local-linkage",
+                "like-no-primary-video",
             ),
             (
                 "control in separate entry",
@@ -1212,7 +1929,7 @@ def test_tiktok_like_attributes_the_main_video_separately_from_sidebar(tmp_path:
             (
                 "identity in a separate entry",
                 layout(player(f"<article>{target}</article>", button), sidebar),
-                "like-no-local-linkage",
+                "like-no-local-anchor",
             ),
             (
                 "video in a separate feed",
@@ -1224,7 +1941,7 @@ def test_tiktok_like_attributes_the_main_video_separately_from_sidebar(tmp_path:
                 layout(
                     player(target.replace('href="/', 'href="https://other.test/'), button), sidebar
                 ),
-                "like-no-local-linkage",
+                "like-no-local-anchor",
             ),
             (
                 "two visible candidates",
@@ -1247,14 +1964,829 @@ def test_tiktok_like_attributes_the_main_video_separately_from_sidebar(tmp_path:
             photo_task = {**task, "url": photo_url}
             for markup, expected in [
                 (button, "positive"),
-                (layout(player(target, button), sidebar), "like-post-conflict"),
+                (layout(player(target, button), sidebar), "like-post-conflict-outside"),
                 (
                     layout(player(target.replace("/video/", "/photo/"), button), sidebar),
-                    "like-no-local-linkage",
+                    "like-no-post-container",
                 ),
             ]:
                 await page.locator("main").evaluate("(node, html) => node.innerHTML = html", markup)
                 assert await page.evaluate("task => adapter(task, false)", photo_task) == expected
+
+    asyncio.run(scenario())
+
+
+def test_tiktok_like_scopes_video_without_main(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        url = TT_PROFILE + "/video/123"
+        task = {"platform": "tiktok", "type": "like", "url": url}
+        action = '<div role="button" aria-label="Unlike"><span data-e2e="like-icon">♥</span></div>'
+        video = '<video width="200" height="150"></video>'
+        author = '<a href="/@contoh.akun">Penulis</a>'
+        permalink = '<a href="/@contoh.akun/video/123">Postingan</a>'
+        other_post = '<a href="/@other/video/456">Video lain</a>'
+        sidebar = (
+            '<div><div role="tablist"><button role="tab">Comments</button>'
+            '<button role="tab">You may like</button></div>'
+            f'<div role="tabpanel">{other_post}</div></div>'
+        )
+
+        def player(button: str = action, identity: str = "", media: str = video) -> str:
+            return f'<div style="display:flex">{media}<div>{button}{identity}</div></div>'
+
+        def post(metadata: str = author, primary: str = player()) -> str:
+            return f"<div>{primary}<div>{metadata}</div></div>"
+
+        def layout(primary: str, secondary: str = sidebar) -> str:
+            return f'<div style="display:flex;gap:16px">{primary}{secondary}</div>'
+
+        generic_sidebar = f"<div>{other_post}</div>"
+
+        def spaced_post(
+            metadata: str = author, trailing: str = "", primary: str = player(), tag: str = "div"
+        ) -> str:
+            return (
+                f"<{tag}>{primary}<div></div><div>{metadata}</div>"
+                f"<div><button>Bagikan</button>{trailing}</div></{tag}>"
+            )
+
+        cases = [
+            (
+                "post metadata between neutral siblings with an outside recommendation",
+                layout(spaced_post(), generic_sidebar),
+                "positive",
+            ),
+            (
+                "exact permalink in spaced metadata under a main landmark",
+                layout(f"<main>{spaced_post(permalink)}</main>", generic_sidebar),
+                "positive",
+            ),
+            (
+                "hidden competing post in a local control wrapper",
+                layout(
+                    spaced_post(
+                        trailing=permalink.replace("/123", "/456").replace("<a ", "<a hidden ")
+                    ),
+                    generic_sidebar,
+                ),
+                "like-post-conflict-metadata",
+            ),
+            (
+                "hidden competing author in a local control wrapper",
+                layout(
+                    spaced_post(trailing='<a href="/@other" hidden>Penulis lain</a>'),
+                    generic_sidebar,
+                ),
+                "like-author-conflict-with-target",
+            ),
+            (
+                "foreign metadata",
+                layout(spaced_post('<a href="/@other">Penulis lain</a>'), generic_sidebar),
+                "like-author-conflict",
+            ),
+            (
+                "author only in an adjacent generic sidebar",
+                layout(spaced_post(""), f"<div>{author}</div>{generic_sidebar}"),
+                "like-post-conflict-outside",
+            ),
+            (
+                "author only in a secondary region within the wrapper",
+                layout(spaced_post(f"<aside>{author}</aside>"), generic_sidebar),
+                "like-post-conflict-outside",
+            ),
+            (
+                "two sibling branches offering local identity",
+                layout(spaced_post(trailing=permalink), generic_sidebar),
+                "like-post-conflict-outside",
+            ),
+            (
+                "spaced wrapper without identity",
+                layout(spaced_post(""), generic_sidebar),
+                "like-post-conflict-outside",
+            ),
+            (
+                "spaced wrapper enclosing another post",
+                layout(spaced_post(trailing="<article>Postingan lain</article>"), generic_sidebar),
+                "like-post-conflict-outside",
+            ),
+            (
+                "main itself as the spaced wrapper",
+                layout(spaced_post(tag="main"), generic_sidebar),
+                "like-post-conflict-outside",
+            ),
+            (
+                "spaced wrapper enclosing an embed",
+                layout(spaced_post(trailing="<iframe hidden></iframe>"), generic_sidebar),
+                "like-post-conflict-outside",
+            ),
+            (
+                "hidden competing post despite an exact permalink inside the player",
+                layout(
+                    spaced_post(
+                        "",
+                        other_post.replace("<a ", "<a hidden "),
+                        primary=player(identity=permalink),
+                    ),
+                    generic_sidebar,
+                ),
+                "like-post-conflict-metadata",
+            ),
+            ("author below the player", layout(post()), "positive"),
+            ("permalink below the player", layout(post(permalink)), "positive"),
+            (
+                "generic recommendation next to validated metadata",
+                layout(post(), generic_sidebar),
+                "positive",
+            ),
+            (
+                "generic recommendation hidden while the post is visible",
+                layout(post(), generic_sidebar.replace("<div>", '<div style="display:none">')),
+                "positive",
+            ),
+            (
+                "generic recommendation next to an exact permalink inside the player",
+                layout(player(identity=permalink), generic_sidebar),
+                "positive",
+            ),
+            (
+                "matching permalink inside the external branch only",
+                layout(post(""), generic_sidebar.replace(other_post, permalink + other_post)),
+                "like-post-conflict-outside",
+            ),
+            (
+                "hidden target anchor in the post metadata",
+                layout(post(author.replace("<a ", "<a hidden ")), generic_sidebar),
+                "like-post-conflict-outside",
+            ),
+            (
+                "external link without a target anchor in the player or metadata",
+                layout(post(""), generic_sidebar),
+                "like-post-conflict-outside",
+            ),
+            (
+                "hidden external link without a target anchor",
+                layout(post(""), generic_sidebar.replace("<div>", '<div style="display:none">')),
+                "like-post-conflict-outside",
+            ),
+            (
+                "local unpressed control with generic recommendation",
+                layout(
+                    post(primary=player(button=action.replace("Unlike", "Like"))), generic_sidebar
+                ),
+                "negative",
+            ),
+            (
+                "local author conflict after an external post conflict",
+                layout(
+                    generic_sidebar + post(author + '<a href="/@other" hidden>Penulis lain</a>'), ""
+                ),
+                "like-author-conflict-with-target",
+            ),
+            (
+                "local hidden competing post inside the player after an external conflict",
+                layout(
+                    generic_sidebar
+                    + player(identity=permalink + other_post.replace("<a ", "<a hidden ")),
+                    "",
+                ),
+                "like-post-conflict-player",
+            ),
+            (
+                "local hidden competing post after an external conflict",
+                layout(
+                    generic_sidebar + post(author + other_post.replace("<a ", "<a hidden ")), ""
+                ),
+                "like-post-conflict-metadata",
+            ),
+            (
+                "second video in a disjoint root branch despite verified local identity",
+                layout(post(), generic_sidebar) + video,
+                "like-post-conflict-outside",
+            ),
+            ("identity inside the player", layout(player(identity=permalink)), "positive"),
+            (
+                "unpressed control",
+                layout(post(primary=player(button=action.replace("Unlike", "Like")))),
+                "negative",
+            ),
+            (
+                "unknown state despite heart",
+                layout(post(primary=player(button=action.replace(' aria-label="Unlike"', "")))),
+                "like-state-unknown",
+            ),
+            (
+                "hidden icon",
+                layout(post(primary=player(button=action.replace("<span", "<span hidden")))),
+                "like-not-visible",
+            ),
+            ("address alone", layout(post("")), "like-no-local-anchor"),
+            (
+                "author outside the post",
+                layout(post("") + f"<div>{author}</div>"),
+                "like-no-local-anchor",
+            ),
+            (
+                "author only in the sidebar",
+                layout(post(""), sidebar.replace(other_post, other_post + author)),
+                "like-no-local-anchor",
+            ),
+            ("page root as wrapper", post(), "like-no-post-container"),
+            (
+                "collection as wrapper",
+                layout(post().replace("<div>", '<div role="feed">', 1)),
+                "like-no-post-container",
+            ),
+            (
+                "sidebar inside the candidate wrapper",
+                layout(post(author + sidebar)),
+                "like-no-post-container",
+            ),
+            (
+                "another post entry inside the candidate wrapper",
+                layout(post(author + "<article>Postingan lain</article>")),
+                "like-no-post-container",
+            ),
+            (
+                "conflicting author with matching author in the metadata",
+                layout(post(author + '<a href="/@other">Penulis lain</a>')),
+                "like-author-conflict-with-target",
+            ),
+            (
+                "conflicting author without a matching local link",
+                layout(post('<a href="/@other">Penulis lain</a>')),
+                "like-author-conflict",
+            ),
+            (
+                "conflicting author with matching permalink in the player",
+                layout(player(identity=permalink + '<a href="/@other">Penulis lain</a>')),
+                "like-author-conflict-with-target",
+            ),
+            (
+                "competing photo in the metadata",
+                layout(post(author + other_post.replace("/video/", "/photo/"))),
+                "like-post-conflict-metadata",
+            ),
+            (
+                "conflicting permalink inside the player",
+                layout(player(identity=permalink + permalink.replace("/123", "/456"))),
+                "like-post-conflict-player",
+            ),
+            (
+                "wrong origin",
+                layout(post(author.replace('href="/', 'href="https://other.test/'))),
+                "like-no-local-anchor",
+            ),
+            (
+                "hidden author",
+                layout(post(author.replace("<a ", "<a hidden "))),
+                "like-no-local-anchor",
+            ),
+            ("two players", layout(post() + post("", player(button=""))), "like-context"),
+            ("two players in separate root branches", layout(post()) + video, "like-context"),
+            (
+                "another player hidden inside the candidate wrapper",
+                layout(post(author + "<video hidden></video>")),
+                "like-no-post-container",
+            ),
+            ("two Like controls", layout(post(primary=player(button=action * 2))), "like-multiple"),
+            (
+                "Like control only in the sidebar",
+                layout(player(button="", identity=permalink), sidebar.replace(other_post, action)),
+                "like-context",
+            ),
+        ]
+        async with BrowserManager(tmp_path / "profile", headless=True) as browser:
+            photo_url = url.replace("/video/", "/photo/")
+            await serve(browser.context, {url: layout(post()), photo_url: layout(post())})
+            page = await browser.goto(TabRole.SOCIAL, url)
+            await load_adapter(page, "targets.js", "inspectSocial")
+            for label, markup, expected in cases:
+                await page.evaluate("markup => document.body.innerHTML = markup", markup)
+                assert await page.evaluate("task => adapter(task, false)", task) == expected, label
+
+            for markup, branch, facts in [
+                (
+                    layout(player(media="<video hidden></video>"), generic_sidebar),
+                    "no-local-player",
+                    {"primaryVisible": False, "playerExists": False},
+                ),
+                (
+                    post(author + other_post),
+                    "no-eligible-anchor",
+                    {
+                        "wrapperIsBranchRoot": True,
+                        "metadataExists": True,
+                        "validWrapper": False,
+                        "wrapperExpectedSiblings": True,
+                        "localIdentityMatch": False,
+                    },
+                ),
+                (
+                    layout(player(), generic_sidebar),
+                    "no-eligible-anchor",
+                    {
+                        "boundedPlayer": True,
+                        "metadataExists": True,
+                        "localLinksPresent": False,
+                        "localIdentityMatch": False,
+                    },
+                ),
+                (
+                    layout(post(author.replace("<a ", "<a hidden ")), generic_sidebar),
+                    "no-eligible-anchor",
+                    {"localIdentityMatch": True, "validWrapper": True},
+                ),
+                (
+                    layout(spaced_post(author.replace("<a ", "<a hidden ")), generic_sidebar),
+                    "no-eligible-anchor",
+                    {
+                        "spacedWrapper": True,
+                        "spacedMetadataBranch": True,
+                        "localIdentityMatch": True,
+                    },
+                ),
+                (
+                    layout(post(), generic_sidebar) + video,
+                    "other-visible-video",
+                    {"primaryVisible": True, "playerExists": True},
+                ),
+            ]:
+                await page.evaluate("markup => document.body.innerHTML = markup", markup)
+                result = await page.evaluate(
+                    "task => adapter(task, false, 1, false, null, true)", task
+                )
+                assert result["status"] == "like-post-conflict-outside"
+                assert result["diagnostic"]["branch"] == branch
+                assert {key: result["diagnostic"][key] for key in facts} == facts
+                assert url not in json.dumps(result)
+                assert await page.evaluate("task => adapter(task, false)", task) == result["status"]
+
+            await page.evaluate("markup => document.body.innerHTML = markup", layout(post()))
+            assert (
+                await page.evaluate("task => adapter(task, false, 1, false, null, true)", task)
+                == "positive"
+            )
+            await page.evaluate("history.replaceState({}, '', '/@contoh.akun/video/456')")
+            assert await page.evaluate("task => adapter(task, false)", task) == "changed"
+
+            await browser.goto(TabRole.SOCIAL, photo_url)
+            await load_adapter(page, "targets.js", "inspectSocial")
+            photo_task = {**task, "url": photo_url}
+            assert await page.evaluate("task => adapter(task, false)", photo_task) == "like-no-main"
+
+    asyncio.run(scenario())
+
+
+def test_tiktok_like_requires_exposed_primary_video(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        url = TT_PROFILE + "/video/123"
+        task = {"platform": "tiktok", "type": "like", "url": url}
+        video = '<video width="200" height="150"></video>'
+        escaped_video = (
+            '<div style="height:0;overflow:hidden">'
+            '<video width="200" height="150" style="position:fixed;top:200px;left:250px">'
+            "</video></div>"
+        )
+        scaled_video = (
+            '<div style="position:fixed;top:200px;left:250px;width:100px;height:150px;'
+            'overflow:hidden;transform:scale(2);transform-origin:top left">'
+            '<video width="200" height="150" style="margin-left:35px"></video>'
+            '<div style="position:absolute;inset:0 auto 0 35px;width:15px"></div></div>'
+        )
+        overlay = '<button id="overlay" style="position:absolute;inset:40% 35%">Jeda</button>'
+        player = (
+            '<div id="media" style="position:relative;width:200px;height:150px">'
+            f"{video}{overlay}</div>"
+            '<div role="button" aria-label="Unlike"><span data-e2e="like-icon">♥</span></div>'
+            '<a href="/@contoh.akun/video/123">Postingan</a>'
+        )
+        markup = (
+            '<section style="display:flex;gap:16px">'
+            '<div><a href="/@other/video/456">Rekomendasi</a></div>'
+            f"<div>{player}</div></section>"
+        )
+        async with BrowserManager(tmp_path / "profile", headless=True) as browser:
+            await serve(browser.context, {url: markup})
+            page = await browser.goto(TabRole.SOCIAL, url)
+            await load_adapter(page, "targets.js", "inspectSocial")
+            inspect = "task => adapter(task, false, 1, false, null, true)"
+            assert (
+                await page.locator("video").evaluate("""video => {
+                const { x, y, width, height } = video.getBoundingClientRect();
+                return document.elementFromPoint(x + width / 2, y + height / 2).id;
+            }""")
+                == "overlay"
+            )
+            assert await page.evaluate(inspect, task) == "positive"
+
+            # A fixed descendant can escape the overflow of its DOM ancestor.
+            await page.evaluate(
+                "html => document.body.innerHTML = html", markup.replace(video, escaped_video)
+            )
+            assert await page.locator("video").evaluate("""video => {
+                const { left, top, width, height } = video.getBoundingClientRect();
+                return video.parentElement.clientHeight === 0 &&
+                    document.elementFromPoint(left + width / 2, top + height / 2) === video;
+            }""")
+            assert await page.evaluate(inspect, task) == "positive"
+
+            cases = [
+                (
+                    "video clipped across its original center",
+                    markup.replace("height:150px", "height:65px;overflow:hidden"),
+                    "positive",
+                    {},
+                ),
+                (
+                    "all ancestor samples covered, but viewport samples hit the scaled video",
+                    markup.replace(video, scaled_video),
+                    "positive",
+                    {},
+                ),
+                (
+                    "no verified local link even with exposed video",
+                    markup.replace('<a href="/@contoh.akun/video/123">Postingan</a>', ""),
+                    "like-post-conflict-outside",
+                    {},
+                ),
+                (
+                    "second exposed primary video",
+                    markup.replace("</section>", escaped_video + "</section>"),
+                    "like-context",
+                    {},
+                ),
+                (
+                    "second exposed primary video outside the post branch",
+                    markup + escaped_video,
+                    "like-post-conflict-outside",
+                    {"branch": "other-visible-video", "primaryVisible": True},
+                ),
+                (
+                    "other rendered video even without a direct browser hit",
+                    markup + video.replace("<video ", '<video style="pointer-events:none" '),
+                    "like-post-conflict-outside",
+                    {"branch": "other-visible-video", "primaryVisible": True},
+                ),
+                (
+                    "unrelated recommendation video",
+                    markup.replace(
+                        "Rekomendasi</a></div>", f"Rekomendasi</a></div><aside>{video}</aside>"
+                    ),
+                    "positive",
+                    {},
+                ),
+                (
+                    "no video in this branch",
+                    markup.replace(video, ""),
+                    "like-post-conflict-outside",
+                    {"branchHasVideos": False, "externalVideoExposed": False},
+                ),
+                (
+                    "exposed video in another root branch",
+                    markup.replace(video, "") + escaped_video,
+                    "like-post-conflict-outside",
+                    {"branchHasVideos": False, "externalVideoExposed": True},
+                ),
+                (
+                    "fully covered video",
+                    markup.replace("inset:40% 35%", "inset:0"),
+                    "like-post-conflict-outside",
+                    {"branchHasVideos": True, "branchHasVideoWithoutHit": True},
+                ),
+                (
+                    "pointer-transparent video partly covered by playback control",
+                    markup.replace("<video ", '<video style="pointer-events:none" '),
+                    "like-post-conflict-outside",
+                    {"branchHasVideos": True, "branchHasVideoWithoutHit": True},
+                ),
+                (
+                    "CSS-hidden video",
+                    markup.replace("<video ", '<video style="opacity:0" '),
+                    "like-post-conflict-outside",
+                    {
+                        "branchHasVideoUnrendered": True,
+                        "branchHasVideoWithoutViewportBox": False,
+                        "branchHasVideoWithoutAncestorBox": False,
+                        "branchHasVideoWithoutHit": False,
+                    },
+                ),
+                (
+                    "video outside the viewport",
+                    markup.replace(video, escaped_video.replace("top:200px", "top:-200px")),
+                    "like-post-conflict-outside",
+                    {
+                        "branchHasVideoUnrendered": False,
+                        "branchHasVideoWithoutViewportBox": True,
+                        "branchHasVideoWithoutAncestorBox": False,
+                        "branchHasVideoWithoutHit": False,
+                    },
+                ),
+                (
+                    "video clipped out",
+                    markup.replace("height:150px", "height:0;overflow:hidden"),
+                    "like-post-conflict-outside",
+                    {"branchHasVideoWithoutAncestorBox": True, "branchHasVideoWithoutHit": True},
+                ),
+                (
+                    "fixed video fully covered by an unrelated overlay",
+                    markup.replace(video, escaped_video)
+                    + '<div style="position:fixed;top:200px;left:250px;width:200px;height:150px">'
+                    "Overlay</div>",
+                    "like-post-conflict-outside",
+                    {"branchHasVideoWithoutAncestorBox": True, "branchHasVideoWithoutHit": True},
+                ),
+                (
+                    "only a secondary video",
+                    markup.replace(video, escaped_video)
+                    .replace('<div id="media"', '<aside id="media"')
+                    .replace("</button></div>", "</button></aside>"),
+                    "like-post-conflict-outside",
+                    {"branchHasVideos": True, "branchHasSecondaryVideo": True},
+                ),
+            ]
+            for label, html, status, facts in cases:
+                await page.evaluate("html => document.body.innerHTML = html", html)
+                assert await page.evaluate("task => adapter(task, false)", task) == status, label
+                if facts:
+                    result = await page.evaluate(inspect, task)
+                    assert result["status"] == status, label
+                    diagnosis = result["diagnostic"]
+                    expected = {"branch": "no-local-player", "primaryVisible": False, **facts}
+                    assert {key: diagnosis[key] for key in expected} == expected, label
+                    assert "contoh.akun" not in json.dumps(result)
+
+    asyncio.run(scenario())
+
+
+def test_tiktok_document_marker_is_stable_and_isolated_in_extension(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        url = TT_PROFILE + "/video/123"
+        task = {"platform": "tiktok", "type": "like", "url": url}
+        extension = tmp_path / "extension"
+        copytree(EXTENSION, extension)
+        manifest = extension / "manifest.json"
+        config = json.loads(manifest.read_text())
+        config["host_permissions"].append("https://www.tiktok.com/*")
+        manifest.write_text(json.dumps(config))
+
+        async with async_playwright() as playwright:
+            context = await playwright.chromium.launch_persistent_context(
+                tmp_path / "profile",
+                channel="chromium",
+                args=[f"--disable-extensions-except={extension}", f"--load-extension={extension}"],
+            )
+            try:
+                await context.route(
+                    "**/*",
+                    lambda route: route.fulfill(
+                        body=render(
+                            "social/tiktok_video.html",
+                            like="<button data-e2e=like-icon aria-pressed=true>Heart</button>",
+                            overlay="",
+                        ),
+                        content_type="text/html",
+                    ),
+                )
+                page = context.pages[0]
+                await page.goto(url)
+                worker = (
+                    context.service_workers[0]
+                    if context.service_workers
+                    else await context.wait_for_event("serviceworker", timeout=5000)
+                )
+                code = (EXTENSION / "targets.js").read_text().replace("export ", "")
+                inject = f"""async (task) => {{
+                  {code}
+                  const [tab] = await chrome.tabs.query({{ active: true, currentWindow: true }});
+                  const [entry] = await chrome.scripting.executeScript({{
+                    target: {{ tabId: tab.id }}, func: inspectSocial,
+                    args: [task, false, 1, false, task.url, true, null, true],
+                  }});
+                  return entry;
+                }}"""
+                first = await worker.evaluate(inject, task)
+                assert first["result"]["observation"] == "positive"
+                assert first["result"]["marker"]
+                assert first["documentId"]
+
+                await page.evaluate("history.replaceState(null, '', '?fixture#same')")
+                assert await worker.evaluate(inject, task) == first
+                assert await page.evaluate(
+                    '() => globalThis[Symbol.for("ProofKit.documentMarker")] === undefined'
+                )
+                assert first["result"]["marker"] not in await page.content()
+
+                await page.reload()
+                replacement = await worker.evaluate(inject, task)
+                assert replacement["result"]["observation"] == "positive"
+                assert replacement["result"]["marker"]
+                assert replacement["result"]["marker"] != first["result"]["marker"]
+                assert replacement["documentId"] != first["documentId"]
+            finally:
+                await context.close()
+
+    asyncio.run(scenario())
+
+
+def test_tiktok_like_loaded_url_preserves_post_and_origin(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        url = TT_PROFILE + "/photo/123"
+        html = render("social/tiktok_video.html", like="true", overlay="")
+        async with BrowserManager(tmp_path / "profile", headless=True) as browser:
+            await serve(browser.context, {url: html})
+            page = await browser.goto(TabRole.SOCIAL, url)
+            await page.evaluate(
+                "history.replaceState(null, '', location.pathname + '/?ref=test#same')"
+            )
+            await load_adapter(page, "targets.js", "sameTikTokPost")
+            await page.evaluate("() => { window.compare = adapter; }")
+            await load_adapter(page, "targets.js", "inspectSocial")
+            await page.evaluate(
+                "() => { window.inspect = (0, eval)('(' + adapter.toString() + ')'); }"
+            )
+
+            for expected, matches in (
+                (url + "?old=1#old", True),
+                (url.replace("/123", "/456"), False),
+                (url.replace("/photo/", "/video/"), False),
+                (url.replace("/@contoh.akun/", "/@Contoh.akun/"), False),
+                (url.replace("www.tiktok", "tiktok"), False),
+                (url.replace(".com/", ".com:8443/"), False),
+                (url.replace("https:", "http:"), False),
+                (url.replace("://", "://user:pass@"), False),
+                (TT_PROFILE + "/login", False),
+                (url + "//", False),
+            ):
+                assert (
+                    await page.evaluate("expected => compare(location.href, expected)", expected)
+                    is matches
+                )
+                task = {"platform": "tiktok", "type": "like", "url": url}
+                result = await page.evaluate(
+                    "([task, expected]) => inspect(task, false, 1, true, expected)",
+                    [task, expected],
+                )
+                assert (result != "changed") is matches
+                if not matches:
+                    assert (
+                        await page.evaluate(
+                            "task => inspect(task, false, 1, true)", {**task, "url": expected}
+                        )
+                        == "changed"
+                    )
+
+    asyncio.run(scenario())
+
+
+def test_tiktok_pointer_transparent_video_requires_browser_visibility(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        url = TT_PROFILE + "/video/123"
+        task = {"platform": "tiktok", "type": "like", "url": url}
+        video = (
+            '<video style="position:fixed;top:180px;left:250px;'
+            'width:200px;height:150px;background:red;pointer-events:none"></video>'
+        )
+        hidden = "<video hidden></video>"
+        link = '<a href="/@contoh.akun/video/123">Postingan</a>'
+        heart = '<div role="button" aria-label="Unlike"><span data-e2e="like-icon">♥</span></div>'
+        outside = '<a href="/@other/video/456">Rekomendasi</a>'
+        html = (
+            '<section style="display:flex;gap:16px">'
+            f"<div>{outside}{hidden}</div>"
+            f'<div><div style="height:0;overflow:hidden">{video}</div>'
+            f"{heart}{link}</div></section>"
+        )
+        cover = (
+            '<div style="position:fixed;top:180px;left:250px;width:200px;height:150px;'
+            'background:black;pointer-events:none"></div>'
+        )
+        async with BrowserManager(tmp_path / "profile", headless=True) as browser:
+            await serve(browser.context, {url: html})
+            page = await browser.goto(TabRole.SOCIAL, url)
+            await load_adapter(page, "targets.js", "inspectSocial")
+            inspect = "task => adapter(task, false, 1, false, null, true)"
+            assert await page.locator("video").last.evaluate("""video => {
+                const { x, y, width, height } = video.getBoundingClientRect();
+                return video.parentElement.clientHeight === 0 &&
+                    document.elementFromPoint(x + width / 2, y + height / 2) !== video &&
+                    video.checkVisibility();
+            }""")
+            assert await page.evaluate(inspect, task) == "positive"
+            await page.evaluate("html => document.body.innerHTML = html", html.replace(outside, ""))
+            assert await page.evaluate(inspect, task) == "positive"
+
+            async def rejection(markup: str, branch: str, reason: str | None = None) -> dict:
+                await page.evaluate("html => document.body.innerHTML = html", markup)
+                result = await page.evaluate(inspect, task)
+                assert result["status"] == "like-post-conflict-outside"
+                facts = result["diagnostic"]
+                assert facts["branch"] == branch
+                assert facts.get("browserVisibility") == reason
+                assert not any(value in json.dumps(result) for value in (TT_PROFILE, "contoh.akun"))
+                return facts
+
+            for overlay in (cover, cover.replace("pointer-events:none", "pointer-events:auto")):
+                facts = await rejection(html + overlay, "no-local-player", "unverified")
+                assert facts["branchHasVideoUnrendered"] is True
+                assert facts["branchHasVideoWithoutAncestorBox"] is True
+                assert facts["branchHasPointerTransparentVideo"] is True
+                assert facts["browserVisibilitySupported"] is True
+            await rejection(html.replace("background:red", "opacity:0"), "no-local-player")
+            await rejection(html.replace("position:fixed;", ""), "no-local-player", "unverified")
+            await rejection(html.replace(link, ""), "no-eligible-anchor")
+            local_conflict = '<a href="/@other/video/789" hidden>Konflik</a>'
+            await page.evaluate(
+                "html => document.body.innerHTML = html", html.replace(link, link + local_conflict)
+            )
+            assert await page.evaluate(inspect, task) == "like-post-conflict-player"
+
+            second = video.replace("left:250px", "left:510px")
+            await rejection(html.replace(hidden, second), "no-local-player", "ambiguous")
+            await rejection(html + second, "no-local-player", "ambiguous")
+            direct = html.replace(";pointer-events:none", "")
+            await rejection(direct + second, "other-visible-video")
+            await page.evaluate(
+                "html => document.body.innerHTML = html", direct.replace(hidden, second)
+            )
+            assert await page.evaluate(inspect, task) == "like-context"
+
+            await page.evaluate("""() => {
+                window.originalObserver = IntersectionObserver;
+                window.IntersectionObserver = undefined;
+            }""")
+            facts = await rejection(html, "no-local-player", "unsupported")
+            assert facts["browserVisibilitySupported"] is False
+            await page.evaluate("html => document.body.innerHTML = html", direct)
+            assert await page.evaluate(inspect, task) == "positive"
+
+            # Ignore entries for a different video, and clean up when no entry
+            # for the observed target arrives inside the time budget.
+            await page.evaluate("""() => {
+                window.observedVideos = 0;
+                window.disconnected = 0;
+                window.IntersectionObserver = class extends originalObserver {
+                    constructor(callback, options) {
+                        super(() => {}, options);
+                        this.callback = callback;
+                    }
+                    observe() {
+                        observedVideos++;
+                        queueMicrotask(() => this.callback([{
+                            target: document.querySelector("video[hidden]"),
+                            isVisible: true, isIntersecting: true,
+                            intersectionRect: { width: 200, height: 150 },
+                        }]));
+                    }
+                    disconnect() { disconnected++; super.disconnect(); }
+                };
+            }""")
+            await rejection(html, "no-local-player", "timeout")
+            assert await page.evaluate("[observedVideos, disconnected]") == [1, 1]
+
+            # Let the real Chromium observer deliver, then check fresh page state.
+            await page.evaluate("() => { window.IntersectionObserver = originalObserver; }")
+            for change, status in (
+                (
+                    "history.replaceState(null, '', location.pathname + '/?fixture=1#same')",
+                    "positive",
+                ),
+                ("history.replaceState(null, '', '/@contoh.akun/video/456')", "changed"),
+                ("history.replaceState(null, '', '/@other/video/123')", "changed"),
+                ("history.replaceState(null, '', '/login')", "changed"),
+                (
+                    "const video = document.querySelector('video:not([hidden])');"
+                    "video.replaceWith(video.cloneNode());",
+                    None,
+                ),
+                (
+                    "document.body.insertAdjacentHTML('beforeend', '<div data-e2e=captcha></div>')",
+                    "challenge",
+                ),
+                (
+                    "document.body.insertAdjacentHTML('beforeend', '<dialog open>x</dialog>')",
+                    "blocked",
+                ),
+                (
+                    "Object.defineProperty(document, 'hidden', {configurable: true, value: true});"
+                    "document.dispatchEvent(new Event('visibilitychange'))",
+                    "hidden",
+                ),
+            ):
+                await page.evaluate("html => document.body.innerHTML = html", html)
+                await page.evaluate("url => history.replaceState(null, '', url)", url)
+                result = await page.evaluate(
+                    """([task, change]) => {
+                    const pending = adapter(task, false);
+                    if (!(pending instanceof Promise)) throw new Error("Observer was not started");
+                    new Function(change)();
+                    return pending;
+                }""",
+                    [task, change],
+                )
+                if status is None:
+                    assert result != "positive"
+                else:
+                    assert result == status
 
     asyncio.run(scenario())
 

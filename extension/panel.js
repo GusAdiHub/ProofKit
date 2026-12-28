@@ -1,5 +1,5 @@
 import { formPage } from "./form.js";
-import { inspectSocial, suggest, target } from "./targets.js";
+import { inspectSocial, sameTikTokPost, suggest, target } from "./targets.js";
 
 const byId = (id) => document.getElementById(id);
 const version = chrome.runtime.getManifest().version;
@@ -14,7 +14,9 @@ let storageTab;
 let active = false;
 let permissionWait;
 let wakeVisibility;
+let finishRecheck;
 let lastTargetUrl;
+let clearTikTokDiagnosis = () => {};
 let attempted = false;
 let uploadStartedAt;
 let lastCaptureAt = -Infinity;
@@ -52,14 +54,18 @@ function element(parent, tag, text = "") {
   return node;
 }
 
-async function inject(tabId, func, ...args) {
+async function injectResult(tabId, func, ...args) {
   const [response] = await chrome.scripting.executeScript({ target: { tabId }, func, args })
     .catch((error) => {
       if (func !== inspectSocial) throw error;
       throw new Error("Tab target gagal diperiksa. Gunakan bukti manual.");
     });
   if (response?.result == null) throw new Error("Halaman berubah, diblokir, atau tidak kompatibel. Periksa secara manual.");
-  return response.result;
+  return response;
+}
+
+async function inject(tabId, func, ...args) {
+  return (await injectResult(tabId, func, ...args)).result;
 }
 
 async function focus(id) {
@@ -225,10 +231,11 @@ async function confirmPermission(wait, tabId) {
         tab.status !== "complete" || !tab.url) return false;
     const url = await inject(tabId, inspectSocial, wait.item, false, 1, true);
     const current = await chrome.tabs.get(tabId);
+    const sameUrl = isTikTokLike(wait.item) ? sameTikTokPost : (actual, expected) => actual === expected;
     if (!active || permissionWait !== wait || !current.active ||
         current.windowId !== tab.windowId || current.pendingUrl ||
-        current.status !== "complete" || current.url !== tab.url) return false;
-    if (url !== current.url) {
+        current.status !== "complete" || !sameUrl(current.url, tab.url)) return false;
+    if (!sameUrl(url, current.url)) {
       wait.finish(new Error("Alamat tab berbeda dari target yang disetujui. Periksa secara manual."));
       return false;
     }
@@ -300,6 +307,7 @@ async function clearPermissionAction(tabId) {
 window.addEventListener("pagehide", () => {
   active = false;
   wakeVisibility?.();
+  finishRecheck?.();
   if (permissionWait) void clearPermissionAction(permissionWait.tabId);
 });
 
@@ -342,12 +350,16 @@ async function openTarget(item, firstTarget) {
     const ready = await chrome.tabs.get(socialId);
     // inspectSocial verifies the exact target in the loaded document before capture.
     const loaded = target(ready.url);
+    if (isTikTokLike(item)) {
+      if (tikTokUrlChange(ready, item.url) === "changed") throw tikTokFailure("changed");
+      if (ready.pendingUrl || ready.status !== "complete") return item.url;
+    }
     if (!loaded || loaded.type !== item.type || loaded.platform !== item.platform ||
         new URL(ready.url).origin !== new URL(item.url).origin) {
       throw new Error("Periksa izin dan alamat tab target. Proses dihentikan.");
     }
     message("Memeriksa tab target. Biarkan tab itu aktif di jendelanya. Kamu bisa bekerja di jendela lain.");
-    return;
+    return ready.url;
   }
   throw new Error("Halaman target belum siap.");
 }
@@ -379,20 +391,160 @@ function waitForVisibility(ms) {
   });
 }
 
-const likeFindings = new Map([
+const likeVisibilityFindings = new Map([
   ["like-not-found", "Tombol Like TikTok tidak ditemukan."],
   ["like-not-visible", "Ikon Like TikTok tersembunyi atau di luar area tampilan."],
-  ["like-hit-blocked", "Area ikon Like TikTok tertutup atau mengenai elemen lain."],
+  ["like-hit-outside-media", "Titik pemeriksaan ikon Like TikTok mengenai elemen media di luar tombol."],
+  ["like-hit-outside-control", "Titik pemeriksaan ikon Like TikTok mengenai kontrol lain di luar tombol."],
+  ["like-hit-outside-layout", "Titik pemeriksaan ikon Like TikTok mengenai elemen tata letak atau latar di luar tombol."],
+  ["like-hit-outside-mixed", "Titik pemeriksaan ikon Like TikTok mengenai beberapa jenis elemen di luar tombol."],
+  ["like-hit-other-child", "Titik pemeriksaan ikon Like TikTok mengenai bagian lain di dalam tombol."],
+  ["like-hit-missing", "Tidak ada elemen terdeteksi pada titik pemeriksaan ikon Like TikTok."],
+]);
+
+const likeFindings = new Map([
+  ...likeVisibilityFindings,
   ["like-inaccessible", "Kontrol Like TikTok tidak dapat diakses."],
   ["like-multiple", "Ada lebih dari satu tombol Like TikTok yang terlihat."],
   ["like-context", "Tombol Like TikTok berada di area sekunder atau konteks pemutarnya ambigu."],
-  ["like-post-conflict", "Ada tautan postingan TikTok yang bertentangan dengan target."],
-  ["like-no-local-linkage", "Kaitan tombol Like TikTok dengan pemutar dan postingan target belum terverifikasi."],
+  ["like-post-conflict-player", "Ada tautan ke postingan TikTok lain di dalam pemutar."],
+  ["like-post-conflict-metadata", "Ada tautan ke postingan TikTok lain di metadata postingan."],
+  ["like-post-conflict-outside", "Ada tautan ke postingan TikTok lain di luar area postingan yang dapat dikaitkan dengan pemutar. Tautan itu tidak dikenali sebagai bagian panel terpisah."],
+  ["like-author-conflict", "Ada tautan ke profil TikTok lain di area pemutar atau postingan."],
+  ["like-author-conflict-with-target", "Ada tautan ke profil TikTok lain di area pemutar atau postingan, meski tautan ke penulis atau postingan target juga ditemukan di area itu."],
+  ["like-link-ancestor-conflict", "Tombol Like TikTok berada di dalam tautan yang berbeda dari target."],
+  ["like-no-main", "Area utama untuk tombol Like TikTok tidak ditemukan."],
+  ["like-no-primary-video", "Video utama TikTok tidak terlihat di tab target."],
+  ["like-no-post-container", "Video dan tombol Like TikTok tidak bisa dikaitkan dalam satu postingan."],
+  ["like-no-local-anchor", "Tautan ke postingan atau penulis target belum terverifikasi di area pemutar TikTok."],
   ["like-state-unknown", "Status Like TikTok tidak terbaca atau bertentangan."],
 ]);
 
-async function observe(item, grid, count = 1) {
-  const tiktokLike = !grid && item.platform === "tiktok" && item.type === "like";
+class LikeVisibilityError extends Error {}
+class TikTokDiagnosisError extends Error {}
+
+const outsideConflict = "like-post-conflict-outside";
+const outsideBranches = new Set([
+  "no-local-player", "primary-inaccessible", "other-visible-video",
+  "local-video-count", "no-eligible-anchor",
+]);
+
+function formatTikTokDiagnosis(diagnostic) {
+  if (!outsideBranches.has(diagnostic?.branch)) return "";
+  const keys = [
+    "candidateVisible", "nativeToggle", "main", "exactEntry", "semanticEntry", "primaryVisible",
+    "playerExists", "playerIsMain", "playerIsBranchRoot", "wrapperIsBranchRoot", "metadataExists",
+    "boundedPlayer", "validWrapper", "validEntry", "localLinksPresent", "localIdentityMatch",
+    "wrapperExpectedSiblings", "spacedWrapper", "spacedMetadataBranch",
+    "branchHasVideos", "branchHasSecondaryVideo", "branchHasVideoUnrendered",
+    "branchHasVideoWithoutViewportBox", "branchHasVideoWithoutAncestorBox",
+    "branchHasVideoWithoutHit", "externalVideoExposed", "branchHasPointerTransparentVideo",
+    "browserVisibilitySupported",
+  ];
+  const facts = keys.filter((key) => typeof diagnostic[key] === "boolean")
+    .map((key) => key + "=" + diagnostic[key]);
+  if (["none", "one", "multiple"].includes(diagnostic.localVideos)) {
+    facts.push("localVideos=" + diagnostic.localVideos);
+  }
+  if (["unsupported", "ambiguous", "timeout", "unverified", "stale"].includes(diagnostic.browserVisibility)) {
+    facts.push("browserVisibility=" + diagnostic.browserVisibility);
+  }
+  return ["ProofKit " + version + " · " + outsideConflict, "branch=" + diagnostic.branch,
+    ...facts].join("\n");
+}
+
+function showTikTokDiagnosis(report) {
+  const section = byId("tiktok-diagnosis");
+  const copy = byId("copy-tiktok-diagnosis");
+  const output = byId("tiktok-diagnosis-text");
+  const tabId = socialId;
+  const onUpdate = (id, fields) => {
+    if (id === tabId && (fields.url || fields.status === "loading")) clear();
+  };
+  const onRemove = (id) => { if (id === tabId) clear(); };
+  function clear() {
+    section.hidden = true;
+    output.hidden = true;
+    output.value = "";
+    copy.onclick = null;
+    chrome.tabs.onUpdated.removeListener(onUpdate);
+    chrome.tabs.onRemoved?.removeListener(onRemove);
+    clearTikTokDiagnosis = () => {};
+  }
+  clearTikTokDiagnosis = clear;
+  chrome.tabs.onUpdated.addListener(onUpdate);
+  chrome.tabs.onRemoved?.addListener(onRemove);
+  copy.textContent = "Salin diagnosis TikTok";
+  section.hidden = false;
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(report);
+      if (clearTikTokDiagnosis === clear) copy.textContent = "Diagnosis tersalin";
+    } catch {
+      if (clearTikTokDiagnosis !== clear) return;
+      output.value = report;
+      output.hidden = false;
+      output.focus();
+      output.select();
+      copy.textContent = "Tekan Cmd+C atau Ctrl+C";
+    }
+  };
+}
+
+function likeFailure(result, discarded = false) {
+  const status = result?.status === outsideConflict ? outsideConflict : result;
+  const finding = likeFindings.get(status);
+  if (!finding) return null;
+  if (likeVisibilityFindings.has(result)) {
+    return new LikeVisibilityError(finding + (discarded ? " Gambar dibuang." : ""));
+  }
+  const text = finding + (discarded ? " Gambar dibuang." : "") + " Gunakan bukti manual.";
+  const report = status === outsideConflict && formatTikTokDiagnosis(result.diagnostic);
+  if (!report) return new Error(text);
+  const error = new TikTokDiagnosisError(text);
+  error.report = report;
+  return error;
+}
+
+function isTikTokLike(item) {
+  return item.platform === "tiktok" && item.type === "like";
+}
+
+const tikTokFailures = new Map([
+  ["changed", "Alamat halaman tidak cocok dengan target yang disetujui. Periksa tab target."],
+  ["tab-loading", "Tab target mulai memuat halaman atau dimuat ulang."],
+  ["tab-switched", "Tab target berganti atau tidak lagi aktif di jendelanya."],
+  ["tab-closed", "Tab target ditutup."],
+  ["tab-unavailable", "Alamat tab target tidak tersedia. Periksa izin tab."],
+  ["document-unverified", "Identitas dokumen TikTok tidak dapat dipastikan."],
+  ["document-replaced", "Dokumen TikTok berganti saat diperiksa."],
+]);
+
+function tikTokFailure(cause, discarded = false) {
+  const error = new TikTokDiagnosisError(tikTokFailures.get(cause) +
+    (discarded ? " Gambar dibuang." : "") + " Gunakan bukti manual.");
+  error.cause = cause;
+  error.report = "ProofKit " + version + " · TikTok\nbranch=" +
+    (cause === "changed" ? "url-mismatch" : cause);
+  return error;
+}
+
+function tikTokUrlChange(fields, expectedUrl) {
+  if ((fields.url && !sameTikTokPost(fields.url, expectedUrl)) ||
+      (fields.pendingUrl && !sameTikTokPost(fields.pendingUrl, expectedUrl))) return "changed";
+  if (fields.status === "loading") return "tab-loading";
+}
+
+function tikTokTabFailure(tab, expectedUrl, windowId, mustBeActive = true) {
+  if (!tab) return "tab-closed";
+  if (tab.windowId !== windowId || (mustBeActive && !tab.active)) return "tab-switched";
+  if (tikTokUrlChange(tab, expectedUrl) === "changed") return "changed";
+  if (!tab.url) return "tab-unavailable";
+  if (tab.status !== "complete" || tab.pendingUrl) return "tab-loading";
+}
+
+async function observe(item, grid, count = 1, inspect) {
+  const tiktokLike = !grid && isTikTokLike(item);
   const unknownLimit = tiktokLike ? 15000 : 5000;
   let waitingForLike = false;
   let likeFinding;
@@ -402,7 +554,9 @@ async function observe(item, grid, count = 1) {
   let pausedMs = 0;
   while (Date.now() - start - pausedMs < 45000 || pausedAt !== undefined) {
     checkActive();
-    const result = await inject(socialId, inspectSocial, item, grid, count);
+    const result = inspect ? await inspect() :
+      await inject(socialId, inspectSocial, item, grid, count, false, null, tiktokLike);
+    checkActive();
     const now = Date.now();
     if (result === "hidden") {
       if (pausedAt === undefined) {
@@ -433,6 +587,7 @@ async function observe(item, grid, count = 1) {
     } else if (grid) {
       previous = "";
     }
+    if (tiktokLike && tikTokFailures.has(result)) throw tikTokFailure(result);
     if (result === "positive") return result;
     if (result === "pending") throw new Error("Requested masih menunggu persetujuan.");
     if (result === "changed") throw new Error("Alamat halaman tidak cocok dengan target yang disetujui. Periksa tab target.");
@@ -441,7 +596,7 @@ async function observe(item, grid, count = 1) {
     if (grid && elapsed > 10000) {
       throw new Error("Grid profil belum terbaca. Pastikan tab profil menampilkan postingan, atau masukkan URL postingan satu per baris.");
     }
-    if (tiktokLike) likeFinding = likeFindings.get(result);
+    if (tiktokLike) likeFinding = likeFailure(result);
     if (!grid && result !== "negative" && elapsed > unknownLimit) break;
     if (tiktokLike && result !== "negative" && elapsed > 5000 && !waitingForLike) {
       waitingForLike = true;
@@ -452,7 +607,7 @@ async function observe(item, grid, count = 1) {
     }
     await sleep(grid ? 900 : elapsed < 2500 ? 250 : 750);
   }
-  if (likeFinding) throw new Error(likeFinding + " Gunakan bukti manual.");
+  if (likeFinding) throw likeFinding;
   throw new Error("Status " + (item.type === "like" ? "Like" : "Follow") +
     " belum terverifikasi. Pastikan tombol terlihat atau gunakan bukti manual.");
 }
@@ -484,43 +639,205 @@ async function choosePosts(row, profile) {
   }
 }
 
-async function capture(item) {
+async function waitForLikeRecheck(expectedUrl) {
+  checkActive();
+  const button = byId("recheck");
+  const tabId = socialId;
+  const done = new Promise((resolve) => { finishRecheck = resolve; });
+  let invalidated;
+  const invalidate = (error) => {
+    invalidated = error;
+    finishRecheck(error);
+  };
+  const onRemoved = (id) => {
+    if (id === tabId) invalidate("tab-closed");
+  };
+  const onUpdated = (id, fields) => {
+    if (id !== tabId) return;
+    const cause = tikTokUrlChange(fields, expectedUrl);
+    if (cause) invalidate(cause);
+  };
+  chrome.tabs.onRemoved?.addListener(onRemoved);
+  chrome.tabs.onUpdated.addListener(onUpdated);
+  button.hidden = false;
+  button.onclick = () => finishRecheck();
+  const requireSameTab = async (mustBeActive) => {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    checkActive();
+    const cause = invalidated || tikTokTabFailure(tab, expectedUrl, panel.windowId, mustBeActive);
+    if (cause) throw tikTokFailure(cause);
+  };
+  try {
+    const error = await done;
+    checkActive();
+    if (error) throw tikTokFailure(error);
+    button.hidden = true;
+    button.onclick = null;
+    await requireSameTab(false);
+    try {
+      await focus(tabId);
+    } catch {
+      throw new Error("Tab target tidak bisa dibuka kembali. Gunakan bukti manual.");
+    }
+    await requireSameTab(true);
+  } finally {
+    button.hidden = true;
+    button.onclick = null;
+    finishRecheck = undefined;
+    chrome.tabs.onRemoved?.removeListener(onRemoved);
+    chrome.tabs.onUpdated.removeListener(onUpdated);
+  }
+}
+
+function tikTokInspector(tabId, item, expectedUrl) {
+  let lastIdentity;
+  let knownId;
+  let knownMarker;
+  return async () => {
+    const response = await injectResult(
+      tabId, inspectSocial, item, false, 1, false, expectedUrl, true, null, true,
+    );
+    const { observation, marker } = response.result;
+    if (["changed", "challenge", "blocked"].includes(observation)) return observation;
+    const id = response.documentId;
+    if ((id && knownId && id !== knownId) || (marker && knownMarker && marker !== knownMarker)) {
+      return "document-replaced";
+    }
+    // Each consecutive pair must share the browser ID or independently share the marker.
+    if (observation == null || (!id && !marker) || (lastIdentity &&
+        !(id && id === lastIdentity.id) && !(marker && marker === lastIdentity.marker))) {
+      return "document-unverified";
+    }
+    lastIdentity = { id, marker };
+    knownId ||= id;
+    knownMarker ||= marker;
+    return observation;
+  };
+}
+
+async function captureItem(row, item, loadedUrl) {
+  const expectedUrl = isTikTokLike(item) ? loadedUrl : null;
+  const tikTok = expectedUrl && {
+    inspect: tikTokInspector(socialId, item, expectedUrl),
+    recovered: false,
+    captureAttempted: false,
+  };
+  for (;;) {
+    try {
+      return await capture(item, expectedUrl, tikTok);
+    } catch (error) {
+      if (!expectedUrl || !(error instanceof LikeVisibilityError)) throw error;
+      checkActive();
+      row.status.textContent = error.message;
+      progress(error.message +
+        " Pastikan ikon Like terlihat di video yang sama, lalu pilih Periksa lagi. Untuk bukti manual, pilih Hentikan.");
+      await waitForLikeRecheck(expectedUrl);
+      progress("Memeriksa kembali ikon Like TikTok…");
+    }
+  }
+}
+
+async function capture(item, expectedUrl, tikTok) {
   const deadline = Date.now() + 105000;
   do {
-    const data = await captureWhenVisible(item);
+    const data = await captureWhenVisible(item, expectedUrl, tikTok);
     if (data) return data;
   } while (Date.now() < deadline);
   throw new Error("Tab target berubah berkali-kali. Pilih tab target dan mulai lagi.");
 }
 
-async function captureWhenVisible(item) {
-  await observe(item, false);
-  // Keep rapid captures spaced even if the next post loads from cache.
-  await sleep(Math.max(300, 550 - (performance.now() - lastCaptureAt)));
-  checkActive();
+async function captureWhenVisible(item, expectedUrl, tikTok) {
+  const tabId = socialId;
   const windowId = panel.windowId;
-  let changed = false;
+  const inspectPage = () => inject(tabId, inspectSocial, item, false, 1, false, null, false);
+  const waitUntilReady = async (observePage) => {
+    await observe(item, false, 1, observePage);
+    // Keep rapid captures spaced even if the next post loads from cache.
+    await sleep(Math.max(300, 550 - (performance.now() - lastCaptureAt)));
+    checkActive();
+  };
+  if (!expectedUrl) await waitUntilReady();
+
+  let invalidated;
+  let loading = false;
+  let interruptRecovery;
+  const invalidate = (cause) => {
+    invalidated ||= cause;
+    interruptRecovery?.();
+  };
   const onActivate = (info) => {
-    if (info.windowId === windowId) changed = true;
+    if (info.windowId === windowId && (!expectedUrl || info.tabId !== tabId)) {
+      invalidate("tab-switched");
+    }
   };
-  const onUpdate = (id, fields) => {
-    if (id === socialId && (fields.url || fields.status === "loading")) changed = true;
+  const onUpdate = (id, fields, tab) => {
+    if (id !== tabId) return;
+    if (!tikTok) {
+      invalidated ||= (fields.url || fields.status === "loading") && "tab-loading";
+      return;
+    }
+    const change = tikTokUrlChange(fields, expectedUrl);
+    const tabCause = tab && tikTokTabFailure(tab, expectedUrl, windowId);
+    if (change === "changed") invalidate(change);
+    if (tabCause && tabCause !== "tab-loading") invalidate(tabCause);
+    loading ||= change === "tab-loading" || tabCause === "tab-loading";
   };
-  chrome.tabs.onActivated.addListener(onActivate);
-  chrome.tabs.onUpdated.addListener(onUpdate);
-  try {
-    const tab = await chrome.tabs.get(socialId);
-    const before = await inject(socialId, inspectSocial, item, false);
-    if (before === "hidden" && tab.windowId === windowId && !tab.pendingUrl) return null;
-    if (!tab.active || tab.windowId !== windowId || tab.pendingUrl || changed) {
+  const onDetach = (id) => {
+    if (id === tabId) invalidate("tab-switched");
+  };
+  const onRemove = (id) => {
+    if (id === tabId) invalidate("tab-closed");
+  };
+  const requireReadyTikTokTab = (tab, discarded) => {
+    const cause = invalidated || tikTokTabFailure(tab, expectedUrl, windowId) ||
+      (loading && "tab-loading");
+    if (cause) throw tikTokFailure(cause, discarded);
+  };
+  const readTab = () => expectedUrl ? chrome.tabs.get(tabId).catch(() => null) : chrome.tabs.get(tabId);
+  const inspectTikTok = async (discarded = false) => {
+    if (invalidated) throw tikTokFailure(invalidated, discarded);
+    if (loading) requireReadyTikTokTab(await readTab(), discarded);
+    let result;
+    try {
+      result = await tikTok.inspect();
+    } catch (error) {
+      requireReadyTikTokTab(await readTab(), discarded);
+      if (discarded) throw new Error("Pemeriksaan tab target gagal. Gambar dibuang. Gunakan bukti manual.");
+      throw error;
+    }
+    if (result === "challenge" || result === "blocked") {
+      const reason = result === "challenge" ? "Login atau verifikasi terdeteksi." : "Ada dialog di tab target.";
+      const guidance = result === "challenge" ? " Hentikan dan gunakan jalur manual." :
+        " Periksa sendiri. Jika muncul verifikasi, hentikan proses.";
+      throw new Error(reason + (discarded ? " Gambar dibuang." : "") + guidance);
+    }
+    if (invalidated || result === "changed") throw tikTokFailure(invalidated || result, discarded);
+    if (loading) requireReadyTikTokTab(await readTab(), discarded);
+    if (tikTokFailures.has(result)) throw tikTokFailure(result, discarded);
+    return result;
+  };
+
+  const attempt = async () => {
+    if (expectedUrl) {
+      requireReadyTikTokTab(await readTab());
+      await waitUntilReady(inspectTikTok);
+    }
+    const tab = await readTab();
+    checkActive();
+    if (expectedUrl) requireReadyTikTokTab(tab);
+    const before = await (expectedUrl ? inspectTikTok() : inspectPage());
+    if (before === "hidden" && tab.windowId === windowId && !tab.pendingUrl &&
+        (!expectedUrl || !invalidated)) return null;
+    if (!tab.active || tab.windowId !== windowId || tab.pendingUrl || invalidated) {
       throw new Error("Status belum stabil. Pastikan tab target aktif di jendelanya.");
     }
     if (before !== "positive") {
-      const finding = likeFindings.get(before);
-      throw new Error(finding ? finding + " Gunakan bukti manual." :
-        "Status belum stabil. Pastikan tab target aktif di jendelanya.");
+      throw likeFailure(before) ??
+        new Error("Status belum stabil. Pastikan tab target aktif di jendelanya.");
     }
+    if (tikTok) requireReadyTikTokTab(await readTab());
     checkActive();
+    if (tikTok) tikTok.captureAttempted = true;
     lastCaptureAt = performance.now();
     let data;
     try {
@@ -528,24 +845,79 @@ async function captureWhenVisible(item) {
     } catch {
       // Keep the browser's error details out of the panel.
     }
-    const after = await chrome.tabs.get(socialId);
-    const observed = await inject(socialId, inspectSocial, item, false);
-    if (after.windowId === windowId && !after.pendingUrl && tab.url === after.url && observed === "hidden") {
+    checkActive();
+    const after = await readTab();
+    checkActive();
+    if (expectedUrl) requireReadyTikTokTab(after, Boolean(data));
+    const observed = await (expectedUrl ? inspectTikTok(Boolean(data)) : inspectPage());
+    if (expectedUrl && !data) throw new Error("Brave gagal mengambil screenshot. Gunakan bukti manual.");
+    const sameUrl = expectedUrl ? sameTikTokPost(after.url, tab.url) : tab.url === after.url;
+    if (after.windowId === windowId && !after.pendingUrl && sameUrl && observed === "hidden") {
+      if (tikTok) throw new Error("Tab target tidak terlihat saat pengambilan. Gambar dibuang. Gunakan bukti manual.");
       return null;
     }
-    if (changed || !after.active || after.windowId !== windowId || after.pendingUrl || tab.url !== after.url) {
+    if (invalidated || !after.active || after.windowId !== windowId || after.pendingUrl || !sameUrl) {
       throw new Error("Tab berubah saat pengambilan. Gambar dibuang.");
     }
     if (observed !== "positive") {
-      const finding = likeFindings.get(observed);
-      throw new Error(finding ? finding + " Gambar dibuang. Gunakan bukti manual." :
-        "Status berubah saat pengambilan. Gambar dibuang.");
+      throw likeFailure(observed, true) ??
+        new Error("Status berubah saat pengambilan. Gambar dibuang.");
     }
     if (!data) throw new Error("Brave gagal mengambil screenshot. Gunakan bukti manual.");
     return data;
+  };
+
+  chrome.tabs.onActivated.addListener(onActivate);
+  chrome.tabs.onUpdated.addListener(onUpdate);
+  if (tikTok) {
+    chrome.tabs.onRemoved?.addListener(onRemove);
+    chrome.tabs.onDetached?.addListener(onDetach);
+  }
+  try {
+    try {
+      return await attempt();
+    } catch (error) {
+      if (!tikTok || tikTok.recovered || tikTok.captureAttempted ||
+          !(error instanceof TikTokDiagnosisError) || error.cause !== "tab-loading") throw error;
+    }
+    checkActive();
+    tikTok.recovered = true;
+    tikTok.inspect = tikTokInspector(tabId, item, expectedUrl);
+    progress("Tab TikTok memuat ulang. Menunggu postingan yang sama siap diperiksa sekali lagi…");
+    const interrupted = new Promise((resolve) => { interruptRecovery = resolve; });
+    wakeVisibility = interruptRecovery;
+    const deadline = performance.now() + 15000;
+    const timer = setTimeout(interruptRecovery, 15000);
+    try {
+      for (;;) {
+        // Accept loading updates during the wait. Keep every tab or URL violation sticky.
+        loading = false;
+        const tab = await Promise.race([readTab(), interrupted]);
+        checkActive();
+        if (invalidated) throw tikTokFailure(invalidated);
+        if (tab === undefined || performance.now() >= deadline) throw tikTokFailure("tab-loading");
+        const cause = tikTokTabFailure(tab, expectedUrl, windowId) || (loading && "tab-loading");
+        if (!cause) break;
+        if (cause !== "tab-loading") throw tikTokFailure(cause);
+        await Promise.race([sleep(150), interrupted]);
+        checkActive();
+        if (invalidated) throw tikTokFailure(invalidated);
+        if (performance.now() >= deadline) throw tikTokFailure("tab-loading");
+      }
+    } finally {
+      clearTimeout(timer);
+      wakeVisibility = undefined;
+      interruptRecovery = undefined;
+    }
+    progress("Tab TikTok siap. Memeriksa ulang Like pada postingan yang sama…");
+    return await attempt();
   } finally {
     chrome.tabs.onActivated.removeListener(onActivate);
     chrome.tabs.onUpdated.removeListener(onUpdate);
+    if (tikTok) {
+      chrome.tabs.onRemoved?.removeListener(onRemove);
+      chrome.tabs.onDetached?.removeListener(onDetach);
+    }
   }
 }
 
@@ -588,6 +960,7 @@ function controls(busy) {
 }
 
 async function run() {
+  clearTikTokDiagnosis();
   progress("Memeriksa daftar target…");
   const queue = [...groupByOrigin(buildPlan()).values()].flat();
   if (!queue.length) throw new Error("Pilih minimal satu target.");
@@ -614,13 +987,13 @@ async function run() {
       if (row.files.some((file) => file.url === item.url)) continue;
       progress("Membuka target " + row.field.label + " · " + item.url);
       try {
-        await openTarget(item, firstTarget);
+        const loadedUrl = await openTarget(item, firstTarget);
         firstTarget = false;
         if (grid) queue.unshift(...await choosePosts(row, item));
         else {
           // Let navigation overlap the previous save, with only one save in flight.
           await pendingStorage;
-          const data = await capture(item);
+          const data = await captureItem(row, item, loadedUrl);
           checkActive();
           pendingStorage = storeEvidence(row, item, data);
           row.status.textContent = row.files.length + " dari " + row.count.valueAsNumber + " bukti diambil.";
@@ -642,15 +1015,22 @@ async function run() {
   }
 }
 
-byId("start").onclick = () => run().catch((error) => progress(error.message, true));
+byId("start").onclick = () => run().catch((error) => {
+  progress(error.message, true);
+  if (error instanceof TikTokDiagnosisError) showTikTokDiagnosis(error.report);
+});
 byId("stop").onclick = () => {
   active = false;
   permissionWait?.finish();
   wakeVisibility?.();
+  finishRecheck?.();
 };
 byId("return").onclick = () => focus(formId).catch(() => message("Tab form sudah ditutup."));
-byId("fields").oninput = () => {
-  if (!active) previewPlan();
+byId("fields").oninput = (event) => {
+  if (!active) {
+    if (event.target.matches('textarea, select, input[type="number"]')) clearTikTokDiagnosis();
+    previewPlan();
+  }
   byId("dummy").checked = false;
   byId("fill").disabled = true;
 };

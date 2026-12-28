@@ -34,9 +34,14 @@
           <p>Follow dan Like kamu lakukan sendiri. Saat badge <strong>Izin</strong> muncul, klik ProofKit di toolbar tab target lalu pilih <strong>Lanjutkan</strong>. Jika ikon tersembunyi, buka menu ekstensi.</p>
           <div class="actions">
             <button id="start" class="primary" type="button">Setujui target dan mulai</button>
+            <button id="recheck" type="button" hidden>Periksa lagi</button>
             <button id="stop" type="button" hidden>Hentikan</button>
           </div>
           <p id="progress" class="notice" role="status" hidden></p>
+          <div id="tiktok-diagnosis" hidden>
+            <button id="copy-tiktok-diagnosis" type="button">Salin diagnosis TikTok</button>
+            <textarea id="tiktok-diagnosis-text" aria-label="Diagnosis TikTok" rows="6" readonly hidden></textarea>
+          </div>
         </section>
 
         <section class="upload-review" aria-labelledby="upload-heading">
