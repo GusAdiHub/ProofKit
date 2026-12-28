@@ -151,7 +151,12 @@ def test_panel_start_shows_validation_and_storage_failure(
         "grid",
         "tiktok_delayed_like",
         "tiktok_unknown_timeout",
+        "tiktok_context_timeout",
+        "tiktok_post_conflict_timeout",
+        "tiktok_no_local_linkage_timeout",
         "tiktok_negative_then_manual_like",
+        "tiktok_capture_failed",
+        "tiktok_state_changed",
     ],
 )
 def test_panel_capture_requires_stable_visible_positive(tmp_path: Path, event: str) -> None:
@@ -219,6 +224,10 @@ def test_panel_capture_requires_stable_visible_positive(tmp_path: Path, event: s
                         listener({ windowId: windowEvent === 'other_window' ? 2 : 1, tabId: 7 });
                       }
                     }
+                    if (windowEvent === 'tiktok_capture_failed') {
+                      throw new Error('API detail: https://example.test/private-value');
+                    }
+                    if (windowEvent === 'tiktok_state_changed') window.likeStatus = 'like-multiple';
                     return 'data:image/png;base64,';
                   },
                 };
@@ -251,7 +260,13 @@ def test_panel_capture_requires_stable_visible_positive(tmp_path: Path, event: s
                 await page.locator("#target-0").fill("https://www.tiktok.com/@akun.satu/video/123/")
                 await page.evaluate(
                     "status => { window.likeStatus = status; }",
-                    "negative" if event == "tiktok_negative_then_manual_like" else "unknown",
+                    {
+                        "tiktok_negative_then_manual_like": "negative",
+                        "tiktok_unknown_timeout": "like-state-unknown",
+                        "tiktok_context_timeout": "like-context",
+                        "tiktok_post_conflict_timeout": "like-post-conflict",
+                        "tiktok_no_local_linkage_timeout": "like-no-local-linkage",
+                    }.get(event, "like-not-found"),
                 )
             elif event == "grid":
                 await expect(page.locator("#target-0")).to_have_value(
@@ -283,11 +298,28 @@ def test_panel_capture_requires_stable_visible_positive(tmp_path: Path, event: s
                 assert await page.evaluate("capturedUrls") == []
                 assert await page.evaluate("savedFrames") == 0
 
-                if event == "tiktok_unknown_timeout":
+                if event.endswith("_timeout"):
                     await page.clock.run_for(8000)
                     await expect(page.locator("#stop")).to_be_visible()
                     await page.clock.run_for(2500)
-                    await expect(progress).to_contain_text("gunakan bukti manual")
+                    diagnostic = {
+                        "tiktok_unknown_timeout": (
+                            "Status Like TikTok tidak terbaca atau bertentangan."
+                        ),
+                        "tiktok_context_timeout": (
+                            "Tombol Like TikTok berada di area sekunder "
+                            "atau konteks pemutarnya ambigu."
+                        ),
+                        "tiktok_post_conflict_timeout": (
+                            "Ada tautan postingan TikTok yang bertentangan dengan target."
+                        ),
+                        "tiktok_no_local_linkage_timeout": (
+                            "Kaitan tombol Like TikTok dengan pemutar "
+                            "dan postingan target belum terverifikasi."
+                        ),
+                    }[event]
+                    await expect(progress).to_have_text(diagnostic + " Gunakan bukti manual.")
+                    await expect(page.locator("#fields")).to_contain_text(diagnostic)
                     await expect(page.locator("#stop")).to_be_hidden()
                     assert await page.evaluate("capturedUrls") == []
                     assert await page.evaluate("savedFrames") == 0
@@ -309,6 +341,20 @@ def test_panel_capture_requires_stable_visible_positive(tmp_path: Path, event: s
                 assert await page.evaluate("capturedUrls") == [
                     "https://www.tiktok.com/@akun.satu/video/123/"
                 ]
+
+            if event in {"tiktok_capture_failed", "tiktok_state_changed"}:
+                diagnostic = (
+                    "Brave gagal mengambil screenshot."
+                    if event == "tiktok_capture_failed"
+                    else "Ada lebih dari satu tombol Like TikTok yang terlihat. Gambar dibuang."
+                )
+                await expect(page.locator("#progress")).to_have_text(
+                    diagnostic + " Gunakan bukti manual."
+                )
+                await expect(page.locator("#fields")).to_contain_text(diagnostic)
+                assert await page.evaluate("savedFrames") == 0
+                await expect(page.locator("#fields img")).to_have_count(0)
+                return
 
             if resume:
                 await expect(page.locator("#status")).to_contain_text(
@@ -865,6 +911,350 @@ def test_instagram_profile_grid_below_fold(tmp_path: Path) -> None:
             assert await page.evaluate("scrollY") == 0
             await page.locator("h2").evaluate("node => node.textContent='other'")
             assert await page.evaluate("task => adapter(task, true)", task) == "unknown"
+
+    asyncio.run(scenario())
+
+
+def test_tiktok_like_controls_and_diagnostics(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        url = TT_PROFILE + "/video/123"
+        task = {"platform": "tiktok", "type": "like", "url": url}
+        positive = "<button data-e2e=like-icon aria-pressed=true>Heart</button>"
+        html = render("social/tiktok_video.html", like="", overlay="")
+        async with BrowserManager(tmp_path / "profile", headless=True) as browser:
+            await serve(browser.context, {url: html})
+            page = await browser.goto(TabRole.SOCIAL, url)
+            await load_adapter(page, "targets.js", "inspectSocial")
+            await page.evaluate("() => { window.clicks = 0; document.onclick = () => clicks++; }")
+            cases = [
+                (positive, "positive"),
+                (
+                    "<button aria-pressed=true aria-label=Like>"
+                    "<span data-e2e=like-icon>Heart</span>"
+                    "<span data-e2e=like-icon>♥</span></button>",
+                    "positive",
+                ),
+                (
+                    "<div role=button data-e2e=like-icon aria-pressed=false>Heart</div>",
+                    "negative",
+                ),
+                (
+                    '<div role=button aria-label="Unlike"><span data-e2e=like-icon>♥</span></div>',
+                    "positive",
+                ),
+                ('<button data-e2e=like-icon aria-label="Batal menyukai">♥</button>', "positive"),
+                ('<button data-e2e=like-icon aria-label="Sukai">♥</button>', "negative"),
+                ('<button data-e2e=like-icon aria-label="Like">♥</button>', "negative"),
+                ("<button aria-label=Unlike>Heart</button>", "like-not-found"),
+                ("<span data-e2e=like-icon aria-label=Unlike>♥</span>", "like-not-found"),
+                (positive.replace("<button", "<button hidden"), "like-not-visible"),
+                (positive.replace("<button", "<button aria-hidden=true"), "like-inaccessible"),
+                ("<section inert>" + positive + "</section>", "like-inaccessible"),
+                (
+                    positive + '<div style="position:fixed;inset:0"></div>',
+                    "like-hit-blocked",
+                ),
+                (positive * 2, "like-multiple"),
+                (positive + "<button data-e2e=like-icon>♥</button>", "like-multiple"),
+                (positive + positive.replace("<button", "<button hidden"), "positive"),
+                ("<button data-e2e=like-icon>❤️ 10</button>", "like-state-unknown"),
+                (
+                    "<button data-e2e=like-icon aria-pressed=mixed aria-label=Unlike>♥</button>",
+                    "like-state-unknown",
+                ),
+                (
+                    positive.replace("=true", "=false aria-label=Unlike"),
+                    "like-state-unknown",
+                ),
+                (
+                    '<button data-e2e=like-icon aria-label="Unlike 10">♥</button>',
+                    "like-state-unknown",
+                ),
+                (
+                    "<button data-e2e=like-icon aria-labelledby=action aria-label=Unlike>♥</button>"
+                    "<span id=action>Like</span>",
+                    "like-state-unknown",
+                ),
+                ("<section aria-label=Comments>" + positive + "</section>", "like-context"),
+                (
+                    "<section aria-labelledby=zone><h2 id=zone>Replies</h2>"
+                    + positive
+                    + "</section>",
+                    "like-context",
+                ),
+                ("<aside>" + positive + "</aside>", "like-context"),
+                (
+                    '<article><a href="/@other/video/456">Video</a>' + positive + "</article>",
+                    "like-post-conflict",
+                ),
+                (positive + "<input type=password>", "challenge"),
+                (positive + "<dialog open>Dialog</dialog>", "blocked"),
+            ]
+            for markup, expected in cases:
+                await page.locator("main").evaluate("(node, html) => node.innerHTML = html", markup)
+                assert await page.evaluate("task => adapter(task, false)", task) == expected, markup
+
+            legacy = "<button aria-pressed=true><span data-e2e=like-icon>♥</span></button>"
+            for markup, expected in [
+                (legacy, "positive"),
+                (legacy.replace("pressed=true", "pressed=false"), "negative"),
+                (
+                    legacy.replace("pressed=true", "pressed=false aria-label=Unlike"),
+                    "like-state-unknown",
+                ),
+                ("<aside>" + legacy + "</aside>", "like-context"),
+                (legacy * 2, "like-multiple"),
+                (positive, "like-no-local-linkage"),
+            ]:
+                await page.evaluate("html => document.body.innerHTML = html", markup)
+                assert await page.evaluate("task => adapter(task, false)", task) == expected, markup
+
+            await page.evaluate("html => document.body.innerHTML = html", legacy)
+            await page.evaluate("history.replaceState({}, '', '/@contoh.akun/video/456')")
+            assert await page.evaluate("task => adapter(task, false)", task) == "changed"
+            assert await page.evaluate("[window.clicks, scrollY]") == [0, 0]
+
+    asyncio.run(scenario())
+
+
+def test_tiktok_like_hit_tests_the_clipped_heart_area(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        url = TT_PROFILE + "/video/123"
+        task = {"platform": "tiktok", "type": "like", "url": url}
+        heart = (
+            '<svg width="24" height="24" style="position:absolute;left:8px;top:8px;'
+            'pointer-events:none" aria-hidden="true"><path '
+            'd="M12 21L3 12C-3 4 7 -1 12 6C17 -1 27 4 21 12Z"/></svg>'
+        )
+        count = '<span style="position:absolute;right:8px;top:12px">10</span>'
+        button = (
+            '<button aria-pressed="true" style="position:absolute;top:0;left:0;'
+            'width:160px;height:40px" {marker}>{content}</button>'
+        )
+        marker = 'data-e2e="like-icon"'
+        marked_heart = heart.replace("<svg ", f"<svg {marker} ")
+        center_cover = (
+            '<div style="position:absolute;top:0;left:65px;width:30px;height:40px;'
+            'background:black"></div>'
+        )
+        heart_cover = (
+            '<div style="position:absolute;top:0;left:0;width:36px;height:40px;'
+            'background:black"></div>'
+        )
+        clipped = '<div style="position:relative;overflow:hidden;width:12px;height:40px">'
+        cases = [
+            (button.format(marker="", content=marked_heart + count) + center_cover, "positive"),
+            (button.format(marker=marker, content=heart + count) + center_cover, "positive"),
+            (button.format(marker=marker, content=heart + count) + heart_cover, "like-hit-blocked"),
+            (
+                button.format(marker="", content=marked_heart + count) + heart_cover,
+                "like-hit-blocked",
+            ),
+            (
+                button.format(marker=marker, content=heart + heart_cover + count),
+                "like-hit-blocked",
+            ),
+            (
+                button.format(
+                    marker=marker,
+                    content=heart.replace("pointer-events:none", "visibility:hidden") + count,
+                ),
+                "like-not-visible",
+            ),
+            (
+                clipped + button.format(marker="", content=marked_heart + count) + "</div>",
+                "positive",
+            ),
+            (
+                clipped.replace("width:12px", "width:6px")
+                + button.format(marker=marker, content=heart + count)
+                + "</div>",
+                "like-not-visible",
+            ),
+            (clipped + button.format(marker=marker, content="♥") + "</div>", "positive"),
+            (
+                button.format(marker=marker, content=heart + count).replace("top:0", "top:-50px"),
+                "like-not-visible",
+            ),
+        ]
+        html = render("social/tiktok_video.html", like="", overlay="")
+        async with BrowserManager(tmp_path / "profile", headless=True) as browser:
+            await serve(browser.context, {url: html})
+            page = await browser.goto(TabRole.SOCIAL, url)
+            await load_adapter(page, "targets.js", "inspectSocial")
+            for markup, expected in cases:
+                await page.locator("main").evaluate("(node, html) => node.innerHTML = html", markup)
+                assert await page.evaluate("task => adapter(task, false)", task) == expected, markup
+
+    asyncio.run(scenario())
+
+
+def test_tiktok_like_attributes_the_main_video_separately_from_sidebar(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        url = TT_PROFILE + "/video/123"
+        task = {"platform": "tiktok", "type": "like", "url": url}
+        button = "<button aria-pressed=true><span data-e2e=like-icon>♥</span></button>"
+        target = '<a href="/@contoh.akun/video/123">Postingan ini</a>'
+        author = '<a href="/@contoh.akun">Penulis</a>'
+        other = '<a href="/@other/video/456">Video lain</a>'
+        video = '<video width="200" height="150"></video>'
+        html = render("social/tiktok_video.html", like="", overlay="")
+
+        def player(identity: str, action: str, media: str = video) -> str:
+            return f'<div class="player">{media}<div>{action}{identity}</div></div>'
+
+        def layout(primary: str, sidebar: str) -> str:
+            return f'<section style="display:flex">{primary}{sidebar}</section>'
+
+        sidebar = (
+            '<section aria-labelledby="recommendations"><h2 id="recommendations">'
+            f'You may like</h2>{other}</section><aside aria-label="Comments">{other}</aside>'
+        )
+        tabs = (
+            '<div role="tablist"><button role="tab">Comments</button>'
+            '<button role="tab">You may like</button></div>'
+        )
+
+        def tabbed_sidebar(tablist: str, content: str) -> str:
+            return f'<div>{tablist}<div role="tabpanel">{content}</div></div>'
+
+        cases = [
+            (
+                "sibling tabbed sidebar",
+                layout(player(target, button), tabbed_sidebar(tabs, other)),
+                "positive",
+            ),
+            (
+                "liked item in tabbed sidebar",
+                layout(player(target, ""), tabbed_sidebar(tabs, other + button)),
+                "like-context",
+            ),
+            (
+                "inexact tab label",
+                layout(
+                    player(target, button),
+                    tabbed_sidebar(tabs.replace("You may like", "You may like these"), other),
+                ),
+                "like-post-conflict",
+            ),
+            (
+                "hidden tab label",
+                layout(
+                    player(target, button),
+                    tabbed_sidebar(tabs.replace('role="tab">You', 'role="tab" hidden>You'), other),
+                ),
+                "like-post-conflict",
+            ),
+            (
+                "tabs nested away from the panel boundary",
+                layout(player(target, button), tabbed_sidebar(f"<div>{tabs}</div>", other)),
+                "like-post-conflict",
+            ),
+            (
+                "tabs inside shared player",
+                layout(player(target, button + tabbed_sidebar(tabs, other)), ""),
+                "like-post-conflict",
+            ),
+            ("main with sidebar", layout(player(target, button), sidebar), "positive"),
+            (
+                "sidebar with direct heading",
+                layout(player(target, button), f"<section><h2>You may like</h2>{other}</section>"),
+                "positive",
+            ),
+            (
+                "conflict inside player under a secondary label",
+                layout(player(target + f'<aside aria-label="Related">{other}</aside>', button), ""),
+                "like-post-conflict",
+            ),
+            (
+                "single player in feed",
+                '<div role="feed">'
+                + layout(player(author, button.replace("=true", "=false")), sidebar)
+                + "</div>",
+                "negative",
+            ),
+            (
+                "liked sidebar",
+                layout(player(target, ""), sidebar + f"<aside>{button}</aside>"),
+                "like-context",
+            ),
+            (
+                "wrong local post",
+                layout(player(target + other, button), sidebar),
+                "like-post-conflict",
+            ),
+            (
+                "mixed players",
+                layout(player(target, button), player(other, "")),
+                "like-context",
+            ),
+            (
+                "liked standalone recommendation",
+                layout(player(target, ""), player(other, button)),
+                "like-context",
+            ),
+            (
+                "unlabelled sibling",
+                layout(player(target, button), f"<section>{other}</section>"),
+                "like-post-conflict",
+            ),
+            ("no local identity", layout(player("", button), sidebar), "like-no-local-linkage"),
+            (
+                "hidden media",
+                layout(player(target, button, "<video hidden></video>"), sidebar),
+                "like-no-local-linkage",
+            ),
+            (
+                "control in separate entry",
+                layout(f"<div>{video}{target}<article>{button}</article></div>", sidebar),
+                "like-context",
+            ),
+            (
+                "identity in a separate entry",
+                layout(player(f"<article>{target}</article>", button), sidebar),
+                "like-no-local-linkage",
+            ),
+            (
+                "video in a separate feed",
+                layout(player(target, button, f'<div role="feed">{video}</div>'), sidebar),
+                "like-context",
+            ),
+            (
+                "foreign identity",
+                layout(
+                    player(target.replace('href="/', 'href="https://other.test/'), button), sidebar
+                ),
+                "like-no-local-linkage",
+            ),
+            (
+                "two visible candidates",
+                layout(player(target, button), f'<aside aria-label="Comments">{button}</aside>'),
+                "like-multiple",
+            ),
+        ]
+        async with BrowserManager(tmp_path / "profile", headless=True) as browser:
+            await serve(browser.context, {url: html})
+            page = await browser.goto(TabRole.SOCIAL, url)
+            await load_adapter(page, "targets.js", "inspectSocial")
+            for label, markup, expected in cases:
+                await page.locator("main").evaluate("(node, html) => node.innerHTML = html", markup)
+                assert await page.evaluate("task => adapter(task, false)", task) == expected, label
+
+            photo_url = TT_PROFILE + "/photo/123"
+            await serve(browser.context, {photo_url: html})
+            await browser.goto(TabRole.SOCIAL, photo_url)
+            await load_adapter(page, "targets.js", "inspectSocial")
+            photo_task = {**task, "url": photo_url}
+            for markup, expected in [
+                (button, "positive"),
+                (layout(player(target, button), sidebar), "like-post-conflict"),
+                (
+                    layout(player(target.replace("/video/", "/photo/"), button), sidebar),
+                    "like-no-local-linkage",
+                ),
+            ]:
+                await page.locator("main").evaluate("(node, html) => node.innerHTML = html", markup)
+                assert await page.evaluate("task => adapter(task, false)", photo_task) == expected
 
     asyncio.run(scenario())
 

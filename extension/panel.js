@@ -53,7 +53,11 @@ function element(parent, tag, text = "") {
 }
 
 async function inject(tabId, func, ...args) {
-  const [response] = await chrome.scripting.executeScript({ target: { tabId }, func, args });
+  const [response] = await chrome.scripting.executeScript({ target: { tabId }, func, args })
+    .catch((error) => {
+      if (func !== inspectSocial) throw error;
+      throw new Error("Tab target gagal diperiksa. Gunakan bukti manual.");
+    });
   if (response?.result == null) throw new Error("Halaman berubah, diblokir, atau tidak kompatibel. Periksa secara manual.");
   return response.result;
 }
@@ -375,10 +379,23 @@ function waitForVisibility(ms) {
   });
 }
 
+const likeFindings = new Map([
+  ["like-not-found", "Tombol Like TikTok tidak ditemukan."],
+  ["like-not-visible", "Ikon Like TikTok tersembunyi atau di luar area tampilan."],
+  ["like-hit-blocked", "Area ikon Like TikTok tertutup atau mengenai elemen lain."],
+  ["like-inaccessible", "Kontrol Like TikTok tidak dapat diakses."],
+  ["like-multiple", "Ada lebih dari satu tombol Like TikTok yang terlihat."],
+  ["like-context", "Tombol Like TikTok berada di area sekunder atau konteks pemutarnya ambigu."],
+  ["like-post-conflict", "Ada tautan postingan TikTok yang bertentangan dengan target."],
+  ["like-no-local-linkage", "Kaitan tombol Like TikTok dengan pemutar dan postingan target belum terverifikasi."],
+  ["like-state-unknown", "Status Like TikTok tidak terbaca atau bertentangan."],
+]);
+
 async function observe(item, grid, count = 1) {
   const tiktokLike = !grid && item.platform === "tiktok" && item.type === "like";
   const unknownLimit = tiktokLike ? 15000 : 5000;
   let waitingForLike = false;
+  let likeFinding;
   let previous = "";
   const start = Date.now();
   let pausedAt;
@@ -424,8 +441,9 @@ async function observe(item, grid, count = 1) {
     if (grid && elapsed > 10000) {
       throw new Error("Grid profil belum terbaca. Pastikan tab profil menampilkan postingan, atau masukkan URL postingan satu per baris.");
     }
+    if (tiktokLike) likeFinding = likeFindings.get(result);
     if (!grid && result !== "negative" && elapsed > unknownLimit) break;
-    if (tiktokLike && result === "unknown" && elapsed > 5000 && !waitingForLike) {
+    if (tiktokLike && result !== "negative" && elapsed > 5000 && !waitingForLike) {
       waitingForLike = true;
       progress("Menunggu tombol Like TikTok siap diperiksa…");
     } else if (waitingForLike && result === "negative") {
@@ -434,6 +452,7 @@ async function observe(item, grid, count = 1) {
     }
     await sleep(grid ? 900 : elapsed < 2500 ? 250 : 750);
   }
+  if (likeFinding) throw new Error(likeFinding + " Gunakan bukti manual.");
   throw new Error("Status " + (item.type === "like" ? "Like" : "Follow") +
     " belum terverifikasi. Pastikan tombol terlihat atau gunakan bukti manual.");
 }
@@ -493,28 +512,36 @@ async function captureWhenVisible(item) {
     const tab = await chrome.tabs.get(socialId);
     const before = await inject(socialId, inspectSocial, item, false);
     if (before === "hidden" && tab.windowId === windowId && !tab.pendingUrl) return null;
-    if (!tab.active || tab.windowId !== windowId || tab.pendingUrl || before !== "positive" || changed) {
+    if (!tab.active || tab.windowId !== windowId || tab.pendingUrl || changed) {
       throw new Error("Status belum stabil. Pastikan tab target aktif di jendelanya.");
+    }
+    if (before !== "positive") {
+      const finding = likeFindings.get(before);
+      throw new Error(finding ? finding + " Gunakan bukti manual." :
+        "Status belum stabil. Pastikan tab target aktif di jendelanya.");
     }
     checkActive();
     lastCaptureAt = performance.now();
     let data;
-    let captureError;
     try {
       data = await chrome.tabs.captureVisibleTab(windowId, { format: "png" });
-    } catch (error) {
-      captureError = error;
+    } catch {
+      // Keep the browser's error details out of the panel.
     }
     const after = await chrome.tabs.get(socialId);
     const observed = await inject(socialId, inspectSocial, item, false);
     if (after.windowId === windowId && !after.pendingUrl && tab.url === after.url && observed === "hidden") {
       return null;
     }
-    if (observed !== "positive" || changed || !after.active || after.windowId !== windowId ||
-        after.pendingUrl || tab.url !== after.url) {
+    if (changed || !after.active || after.windowId !== windowId || after.pendingUrl || tab.url !== after.url) {
       throw new Error("Tab berubah saat pengambilan. Gambar dibuang.");
     }
-    if (captureError) throw captureError;
+    if (observed !== "positive") {
+      const finding = likeFindings.get(observed);
+      throw new Error(finding ? finding + " Gambar dibuang. Gunakan bukti manual." :
+        "Status berubah saat pengambilan. Gambar dibuang.");
+    }
+    if (!data) throw new Error("Brave gagal mengambil screenshot. Gunakan bukti manual.");
     return data;
   } finally {
     chrome.tabs.onActivated.removeListener(onActivate);

@@ -82,6 +82,12 @@ Versi 0.1.15 menampilkan urutan situs sebelum persetujuan, mengelompokkan antrea
 
 Versi 0.1.16 membisukan tab sosial baru sebelum navigasi. Fixture memeriksa urutan panggilan API, pemakaian ulang tab lintas situs, dan penghentian saat pembisuan ditolak. Chromium lokal mengonfirmasi status bisu bertahan lintas origin. **BLOCKED** untuk uji autoplay live di Brave. Setelah reload ke 0.1.16, periksa indikator bisu dan suara saat tab ProofKit berpindah antara video Instagram/Reels dan TikTok.
 
+Versi 0.1.17 memperluas deteksi baca-saja pada Like TikTok dengan satu kontrol berpenanda Like yang terlihat dan dapat dikaitkan dengan target. Fixture DOM lokal memeriksa kompatibilitas tombol asli tanpa landmark utama, peran tombol, status ARIA, kandidat ganda, kontrol tertutup, dan kontrol di area sekunder. Simulasi panel memeriksa diagnosis, kegagalan API screenshot, serta pembuangan frame saat hasil verifikasi berubah. **BLOCKED** untuk uji Brave. Setelah reload, ulangi pada video yang sudah disukai dan video yang belum disukai, lalu periksa bahwa pratinjau cocok dengan target dan hanya muncul setelah status positif. Catat pesan panel jika masih gagal. Penyebab laporan 0.1.16 di Brave belum terkonfirmasi.
+
+Versi 0.1.18 memeriksa titik pada area ikon Like TikTok yang tersisa setelah pemotongan oleh viewport dan kontainer. Chromium lokal menguji ikon terlihat saat tengah tombol tertutup dan menolak ikon tersembunyi atau tertutup penuh meski jumlah Like terlihat. Penyebab persis laporan di Brave belum terkonfirmasi. **BLOCKED** untuk uji live. Reload ke 0.1.18, ulangi pada video yang sudah disukai dan video yang belum disukai, lalu cocokkan pratinjau dengan postingan target setelah status positif. Catat pesan panel jika gagal.
+
+Versi 0.1.19 memakai pemutar lokal dengan satu video terlihat dan tautan postingan atau penulis target untuk mengesampingkan tautan panel sekunder yang terpisah, termasuk sidebar dengan tab `Comments` dan `You may like` yang terlihat. Panel membedakan penolakan konteks, konflik tautan postingan, dan kaitan lokal yang belum terverifikasi. Fixture mereproduksi penolakan 0.1.18 dan menguji penolakan untuk tombol rekomendasi, tautan yang bertentangan, serta pemutar ganda. **BLOCKED** untuk uji live. Reload ke 0.1.19 di Brave, ulangi pada video yang sudah dan belum disukai dengan panel Komentar atau rekomendasi terbuka, lalu pastikan pratinjau hanya muncul untuk target yang terverifikasi.
+
 **Status Gate 1 (2026-12-26): BELUM LULUS.**
 | Area | Fixture/otomatis | Live |
 |---|---|---|

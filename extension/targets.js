@@ -117,16 +117,194 @@ export function inspectSocial(task, grid, count = 5, permissionCheck = false) {
     }
     return [...posts];
   }
+  if (!ig && task.type === "like") {
+    // Keep the marker elements as well as their controls so a count or the
+    // center of a wide button cannot stand in for a known icon.
+    const button = 'button, [role="button"]';
+    const controls = new Map();
+    for (const marker of document.querySelectorAll('[data-e2e="like-icon"]')) {
+      const control = marker.closest(button);
+      if (!control) continue;
+      if (!controls.has(control)) controls.set(control, []);
+      controls.get(control).push(marker);
+    }
+    if (!controls.size) return "like-not-found";
+
+    const clippedBox = (node) => {
+      if (!node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return null;
+      let { left, top, right, bottom } = node.getBoundingClientRect();
+      left = Math.max(left, 0);
+      top = Math.max(top, 0);
+      right = Math.min(right, innerWidth);
+      bottom = Math.min(bottom, innerHeight);
+      for (let parent = node.parentElement; parent && right > left && bottom > top;
+        parent = parent.parentElement) {
+        const { overflowX, overflowY } = getComputedStyle(parent);
+        if (overflowX === "visible" && overflowY === "visible") continue;
+        const rect = parent.getBoundingClientRect();
+        if (overflowX !== "visible") {
+          const clipLeft = rect.left + parent.clientLeft;
+          left = Math.max(left, clipLeft);
+          right = Math.min(right, clipLeft + parent.clientWidth);
+        }
+        if (overflowY !== "visible") {
+          const clipTop = rect.top + parent.clientTop;
+          top = Math.max(top, clipTop);
+          bottom = Math.min(bottom, clipTop + parent.clientHeight);
+        }
+      }
+      return right > left && bottom > top ? { left, top, right, bottom } : null;
+    };
+    const inViewport = [...controls.keys()].filter((node) => {
+      const rect = node.getBoundingClientRect();
+      return rect.width && rect.height && rect.right > 0 && rect.bottom > 0 &&
+        rect.left < innerWidth && rect.top < innerHeight &&
+        node.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    });
+    if (inViewport.length > 1) return "like-multiple";
+    const [control] = inViewport;
+    if (!control) return "like-not-visible";
+    if (control.closest('[aria-hidden="true" i], [inert]')) return "like-inaccessible";
+
+    const markers = controls.get(control);
+    const innerMarkers = markers.filter((marker) => marker !== control);
+    const markerRegions = innerMarkers.length ? innerMarkers : [control];
+    const graphics = new Set(markerRegions.flatMap((marker) =>
+      marker.matches("svg, img") ? [marker] :
+        [...marker.querySelectorAll("svg, img")].filter((icon) => icon.closest(button) === control)));
+    const regions = graphics.size ? [...graphics] : markerRegions;
+    const rendered = regions.map((node) => ({ node, box: clippedBox(node) }))
+      .filter(({ box }) => box);
+    if (!rendered.length) return "like-not-visible";
+    const sampleAxis = (start, end) => {
+      const inset = Math.min(2, (end - start) / 4);
+      return [(start + end) / 2, start + inset, end - inset];
+    };
+    const exposed = rendered.some(({ node, box }) => {
+      const passesPointer = getComputedStyle(node).pointerEvents === "none";
+      return sampleAxis(box.left, box.right).some((x) => sampleAxis(box.top, box.bottom).some((y) => {
+        const hit = document.elementFromPoint(x, y);
+        // A decorative icon can pass the hit through to its own button or wrapper.
+        return hit && control.contains(hit) &&
+          (node.contains(hit) || (passesPointer && hit.contains(node)));
+      }));
+    });
+    if (!exposed) return "like-hit-blocked";
+
+    // The original native toggle can be on a page without a main landmark.
+    const nativeToggle = control.matches("button[aria-pressed]") && innerMarkers.length;
+    const main = control.closest('main, [role="main"]');
+    if (control.parentElement?.closest(button) || control.closest("header")) return "like-context";
+
+    const secondary = /\b(comments?|repl(?:y|ies)|recommend(?:ed|ations?)?|related|you may (?:also )?like|komentar|balasan|rekomendasi|terkait)\b/i;
+    const isSecondary = (node) => {
+      if (node.matches('aside, nav, footer, [role="complementary"], [role="navigation"]')) return true;
+      const labels = (node.getAttribute("aria-labelledby") || "").trim().split(/\s+/)
+        .map((id) => document.getElementById(id)?.textContent || "");
+      if (secondary.test([node.getAttribute("aria-label"), ...labels].join(" "))) return true;
+      const boundary = node.firstElementChild;
+      if (node.matches('section, [role="region"]') && boundary?.matches("h2, h3, [role=heading]") &&
+          /^(comments?|you may (?:also )?like|recommendations|related videos|komentar|rekomendasi)$/i
+            .test(boundary.textContent.trim())) return true;
+      // A tab strip identifies its own panel when it is at the container boundary.
+      const tablist = boundary?.matches("header") ? boundary.firstElementChild : boundary;
+      if (!boundary?.nextElementSibling || !tablist?.matches('[role="tablist"]')) return false;
+      const tabs = [...tablist.querySelectorAll('[role="tab"]')]
+        .filter((tab) => tab.closest('[role="tablist"]') === tablist &&
+          !tab.closest('[aria-hidden="true" i], [inert]') && visible(tab))
+        .map((tab) => tab.innerText?.trim().toLowerCase());
+      return tabs.includes("comments") && tabs.includes("you may like");
+    };
+    const secondaryRegion = (node) => {
+      for (let parent = node; parent && parent !== document.body; parent = parent.parentElement) {
+        if (isSecondary(parent)) return parent;
+      }
+      return null;
+    };
+
+    const postPath = /^\/@[\w.]{2,24}\/(?:video|photo)\/\d+\/?$/;
+    const isOtherPost = (link) => link.origin === location.origin &&
+      postPath.test(link.pathname) && !matchesTarget(link);
+
+    const ancestors = [];
+    for (let node = control; node && node !== document.body; node = node.parentElement) {
+      if (isSecondary(node)) return "like-context";
+      if (node.matches("a[href]") && (node.origin !== location.origin || !matchesTarget(node))) {
+        return isOtherPost(node) ? "like-post-conflict" : "like-no-local-linkage";
+      }
+      ancestors.push(node);
+    }
+    if (!nativeToggle && !main) return "like-no-local-linkage";
+
+    const collection = 'ul, ol, [role="list"], [role="feed"]';
+    const item = 'li, [role="listitem"]';
+    const entry = 'article, [role="article"], ' + item;
+
+    // Look for the smallest shared container of the control and one visible
+    // primary video within this page branch. Keep photo and legacy checks when
+    // that local relationship cannot be established.
+    const pageBranch = ancestors.at(-1);
+    const videos = location.pathname.includes("/video/") ?
+      [...pageBranch.querySelectorAll("video")] : [];
+    const primaryVideos = videos.filter((video) => !secondaryRegion(video) && visible(video));
+    if (primaryVideos.length > 1) return "like-context";
+    const [video] = primaryVideos;
+    const player = video && ancestors.find((node) => node.contains(video));
+    const controlEntry = control.closest(entry);
+    const controlCollection = control.closest(collection);
+    if (player && (video.closest(entry) !== controlEntry ||
+        video.closest(collection) !== controlCollection)) return "like-context";
+    const localPlayer = player && player !== main && player !== pageBranch &&
+      !player.contains(controlCollection);
+    const authorPath = "/" + location.pathname.split("/")[1];
+    const linkedPlayer = localPlayer && [...player.querySelectorAll("a[href]")].some((link) =>
+      link.origin === location.origin && !link.username && !link.password &&
+      (matchesTarget(link) || clean(link.pathname) === authorPath) &&
+      link.closest(entry) === controlEntry && link.closest(collection) === controlCollection &&
+      !secondaryRegion(link) && visible(link));
+
+    const scoped = 'article, section, [role="article"], [role="group"], [role="region"]';
+    // Video layouts also need conflict checks in ordinary divs. A conflicting
+    // link inside the local player is always ambiguous.
+    const scopes = videos.length ? [pageBranch] : ancestors.filter((node) => node.matches(scoped));
+    let needsLocalLinkage = Boolean(controlCollection || control.closest(item));
+    for (const scope of scopes) {
+      for (const link of scope.querySelectorAll("a[href]")) {
+        if (!isOtherPost(link)) continue;
+        const region = secondaryRegion(link.parentElement);
+        if (!region || player?.contains(region) || region.contains(player || control)) {
+          return "like-post-conflict";
+        }
+        needsLocalLinkage = true;
+      }
+    }
+    if (needsLocalLinkage && !linkedPlayer) return "like-no-local-linkage";
+    if ((control.hasAttribute("role") && control.getAttribute("role") !== "button") ||
+        control.matches(':disabled, [aria-disabled="true"]')) return "like-state-unknown";
+
+    const pressed = control.getAttribute("aria-pressed");
+    const label = control.getAttribute("aria-label")?.trim().toLowerCase();
+    const unlike = ["unlike", "batal suka", "batal menyukai"].includes(label);
+    if (pressed !== null) {
+      // A toggle can keep the static label "Like" when pressed.
+      if (pressed === "true") return "positive";
+      if (pressed === "false" && !unlike) return "negative";
+      return "like-state-unknown";
+    }
+    // A referenced accessible name takes precedence over aria-label.
+    if (control.hasAttribute("aria-labelledby")) return "like-state-unknown";
+    if (unlike) return "positive";
+    return ["like", "suka", "sukai"].includes(label) ? "negative" : "like-state-unknown";
+  }
   const selector = task.type === "follow" ?
     (ig ? 'header button, header [role=button]' : '[data-e2e=follow-button]') :
-    (ig ? 'main section:has(svg:is([aria-label="Comment" i],[aria-label="Komentar" i])) svg[aria-label]' :
-      'button[aria-pressed]:has([data-e2e=like-icon])');
+    'main section:has(svg:is([aria-label="Comment" i],[aria-label="Komentar" i])) svg[aria-label]';
   const labels = [...document.querySelectorAll(selector)].filter(visible).map((node) => {
     if (task.type === "follow") return node.innerText.trim().toLowerCase();
-    return node.getAttribute(ig ? "aria-label" : "aria-pressed").toLowerCase();
+    return node.getAttribute("aria-label").toLowerCase();
   });
-  let positive = ig ? ["unlike", "batal suka", "batal menyukai"] : ["true"];
-  let negative = ig ? ["like", "suka"] : ["false"];
+  let positive = ["unlike", "batal suka", "batal menyukai"];
+  let negative = ["like", "suka"];
   if (task.type === "follow") {
     positive = ["following", "mengikuti"];
     if (!ig) positive.push("friends", "teman");

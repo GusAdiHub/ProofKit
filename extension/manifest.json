@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "ProofKit",
   "description": "Baca Google Form dan kumpulkan bukti dari tab yang disetujui.",
-  "version": "0.1.16",
+  "version": "0.1.19",
   "permissions": ["activeTab", "scripting"],
   "host_permissions": ["http://127.0.0.1/*"],
   "action": { "default_title": "ProofKit · Baca form atau aktifkan tab target" },
